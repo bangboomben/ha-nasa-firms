@@ -185,6 +185,25 @@ Thread feedback drives the roadmap:
   rebuilds them from coordinates, which is the gap 0.7.0's persisted state
   closes.
 
+- **An entry can follow a person or device** (issue #9, built 2026-12-14,
+  design record in `docs/TASK-follow-entity.md`). Three decisions not to
+  re-litigate without new evidence. *It re-centres on the regular cycle only*:
+  a refetch on movement returns the same NASA data for a shifted box, costs
+  about 15 FIRMS requests per 15 minutes on a motorway instead of 2, and
+  multiplies the met.no lookups whose cap is per-cycle budget arithmetic. If
+  the up-to-15-minute lag is ever reported as a real problem, the next step is
+  recomputing distances locally from the detections already in memory, not
+  fetching more often — and that needs a guard against a false empty result
+  after a long move. *The followed position never leaves Home Assistant
+  exactly*: the request box is built around a 0.1° grid point, fixed entries
+  are untouched, and no coordinate or entity id goes into attributes, logs or
+  diagnostics — `position_source` is a word and stays one. *No zones*: a zone
+  does not move. The state listener in `__init__.py` exists only to catch the
+  first position after a restart; do not grow it into a movement trigger.
+  `DataUpdateCoordinator.async_set_updated_data` resets the poll timer, so a
+  future local recompute must write `data` and call `async_update_listeners()`
+  instead, or continuous movement would starve the regular fetch.
+
 **Evaluated and rejected:** Gridware/GridScope pole sensors as an extra alert
 source (posts #8/#10). B2B hardware sold to utilities, no public developer
 API, deployments concentrated in the US; the Spanish user's own utility
@@ -301,7 +320,9 @@ under 15 MW, more than 10 km from the entry's centre. Decisions not to reopen:
   nobody tested.
 - **The 10 km protection is part of the rule**, not an option. The maintainer
   would not switch the filter on if a field fire 3 km from the house could
-  show up a pass late.
+  show up a pass late. It is measured from the cluster's `distance_km`, so
+  for an entry that follows a person or device it moves with them — not from
+  the configured `origin`.
 - **The rule counts per pass** (`max_pass_detections`, `all_daytime`,
   `max_frp` on the cluster). A cluster merges every satellite and both days of
   the window, so its plain `detections` would disqualify a burn merely for

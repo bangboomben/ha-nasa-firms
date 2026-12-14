@@ -106,6 +106,43 @@ point every count is too low with nothing about it looking wrong. If it is ever
 reached anyway, a notice appears under Settings → System → **Repairs** saying so,
 and the hotspot sensor carries the same fact as its `truncated` attribute.
 
+## Following a person or device
+
+An entry normally watches the fixed point from its setup. It can instead follow
+a `person` or a `device_tracker` with a GPS position, so the fires, distances
+and directions are about where that person is: *Configure* → **Follow a person
+or device**, pick the entity, save. Empty the field again to go back to the
+fixed point.
+
+- **The circle moves on the regular 15-minute refresh, not in between.** NASA
+  publishes new data every 15 minutes at best, so asking again because someone
+  moved would return the same detections for a shifted box. The cost is that
+  distances trail a moving person by up to one refresh — around 30 km on a
+  motorway, next to nothing on foot. A following entry makes exactly as many
+  requests as a fixed one.
+- **What NASA receives.** Every request carries a search box, and for a
+  following entry that box is built around the position rounded to about
+  10 km. The exact position is used only inside Home Assistant, to measure
+  distances. NASA can still tell which area someone is in, and the request
+  carries your MAP_KEY — follow people who are fine with that.
+- **When the position goes missing** — phone off, tracker gone, or a place no
+  FIRMS region covers — the circle stays at the last position it had. The
+  hotspot sensor says which it is in its `position_source` attribute:
+  `configured` (the fixed point), `entity` (following) or `last_known`. Use it
+  in a condition if an automation should only fire on a live position.
+- **Learned heat sources need 60 days in one place.** While travelling, a
+  factory next to the road is a fire like any other. Ignore zones work
+  everywhere, since they are tied to the map and not to you.
+- **The entry keeps its name and its `origin`.** Both still show the fixed
+  point from the setup. That is deliberate: `origin` is what dashboard filters
+  match on, and it must not change as someone moves.
+- **One entry follows one entity.** For a second person, add a second entry —
+  with its pin somewhere else, because two entries cannot share the same fixed
+  point.
+
+Zones are not offered: a zone does not move, and a fixed point is what the map
+pin already sets.
+
 ## Ignore zones
 
 FIRMS reports heat, not wildfires. A steel works, a flare stack or a smouldering
@@ -188,7 +225,8 @@ nothing to tune. A fire is hidden only while all of this is true:
 The moment one of them stops being true, the fire is back: it grew, it got
 stronger, or it was still burning at night. It returns as the same entity it
 would have been. Anything within 10 km is always shown, whatever it looks
-like. How many fires are hidden right now is on the hotspot sensor as
+like. If the entry follows a person or device, the 10 km are measured from
+where they are now. How many fires are hidden right now is on the hotspot sensor as
 `hidden_field_fires`.
 
 What you give up, so you can decide:
@@ -231,7 +269,7 @@ Per config entry:
 
 | Entity | Meaning |
 |---|---|
-| `sensor.<name>_hotspots` | Number of deduplicated fires in the radius (attributes: raw detections, per-satellite counts, fetch errors, `truncated`, `ignored_detections`, `auto_ignored_detections`, `hidden_field_fires`) |
+| `sensor.<name>_hotspots` | Number of deduplicated fires in the radius (attributes: raw detections, per-satellite counts, fetch errors, `truncated`, `ignored_detections`, `auto_ignored_detections`, `hidden_field_fires`, `position_source`) |
 | `sensor.<name>_nearest_hotspot` | Distance to the closest fire (`unknown` when there is none). Attributes: `nearest_entity_id`, `bearing`, `direction`, `wind_bearing`, `wind_direction`, `wind_speed`, `smoke_offset` — `wind_speed` is the raw value in **m/s**, for calculating with |
 | `sensor.<name>_wind_at_nearest_hotspot` | The same wind speed as an entity, so it carries its unit and follows your unit system (km/h on a metric instance, mph on a US one). Put this one on a dashboard |
 | `sensor.<name>_max_fire_radiative_power` | Strongest fire in MW, with `strongest_entity_id` pointing at the fire it comes from |

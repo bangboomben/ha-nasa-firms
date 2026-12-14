@@ -13,6 +13,9 @@ CONF_IGNORE_ZONES = "ignore_zones"
 CONF_WIND_FIRES = "wind_fires"
 CONF_AUTO_IGNORE = "auto_ignore"
 CONF_HIDE_FIELD_FIRES = "hide_field_fires"
+# Optional person or device_tracker the search centre follows. Options only,
+# and absent rather than empty when unset.
+CONF_FOLLOW_ENTITY = "follow_entity"
 
 # A zone is only ever meant to cover a known heat source and its immediate
 # surroundings — a plant, a flare stack, a landfill. Wide enough and it starts

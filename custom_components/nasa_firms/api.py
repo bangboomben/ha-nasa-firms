@@ -350,6 +350,127 @@ def bbox_around(
     return (lat - dlat, lon - dlon, lat + dlat, lon + dlon)
 
 
+# --- A search centre that follows someone ----------------------------------
+#
+# An entry can take its centre from a person or a device instead of a fixed
+# point. Two things follow from that, and both live here rather than in the
+# Home Assistant glue so they can be tested without it.
+#
+# WHAT NASA GETS TO SEE. The request carries a bounding box to four decimals,
+# and the middle of a box is its centre: for a fixed entry that is a house,
+# sent every cycle since the first release. For a followed entry it would be
+# a person's whereabouts to about ten metres, every 15 minutes, next to a
+# MAP_KEY that NASA ties to an e-mail address. So a followed entry asks for a
+# box around the nearest grid point instead, padded so that nothing inside
+# the real radius is lost. The exact position is only ever used locally.
+#
+# A tenth of a degree is about 11 km north-south. Coarser would hide more and
+# cost more: the box grows with the grid, and a larger box reaches the
+# response cap sooner. This hides the address, not the region -- which service
+# area someone is in is visible to NASA whatever the grid.
+FOLLOW_GRID_DEG = 0.1
+
+POSITION_CONFIGURED = "configured"
+POSITION_ENTITY = "entity"
+POSITION_LAST_KNOWN = "last_known"
+
+
+def coarse_bbox_around(
+    lat: float, lon: float, radius_km: float, grid_deg: float = FOLLOW_GRID_DEG
+) -> tuple[float, float, float, float]:
+    """(lat_s, lon_w, lat_n, lon_e) around the grid point nearest to a position.
+
+    Guaranteed to contain `bbox_around(lat, lon, radius_km)`: the grid point
+    is at most half a cell away on either axis, and the box is padded by that
+    much. The longitude half-width is taken at the cell's poleward edge, not
+    at the grid point -- a degree of longitude is shorter there, so the same
+    radius spans more of them, and measuring at the grid point would leave a
+    sliver uncovered for a position in the poleward half of the cell.
+    """
+    pad = grid_deg / 2
+    grid_lat = round(lat / grid_deg) * grid_deg
+    grid_lon = round(lon / grid_deg) * grid_deg
+    dlat = radius_km / KM_PER_DEG_LAT + pad
+    cos_edge = max(math.cos(math.radians(min(abs(grid_lat) + pad, 90.0))), 0.01)
+    dlon = radius_km / (KM_PER_DEG_LAT * cos_edge) + pad
+    return (grid_lat - dlat, grid_lon - dlon, grid_lat + dlat, grid_lon + dlon)
+
+
+class SearchCentre:
+    """The point an entry searches around, fixed or following.
+
+    `update()` is handed whatever the followed entity currently reports and
+    decides on its own whether that is a position. It takes raw values on
+    purpose: they come out of another integration's state attributes, and a
+    string, a None or a NaN in there must cost one cycle's movement, never
+    the cycle itself.
+
+    A position that cannot be used keeps the previous centre -- and the
+    previous region with it. That includes a real position no FIRMS service
+    covers: there is nothing to ask there, and falling back to the configured
+    point would silently swap in fires from somewhere else entirely.
+
+    `source` says which of the three it currently is, so a fallback is never
+    silent. It only becomes `last_known` once there has been a position to
+    remember; before that the centre simply is the configured point.
+    """
+
+    def __init__(
+        self, latitude: float, longitude: float, region: str, following: bool = False
+    ) -> None:
+        self.latitude = latitude
+        self.longitude = longitude
+        self.region = region
+        self.following = following
+        self.source = POSITION_CONFIGURED
+
+    def accepts(self, latitude: Any, longitude: Any) -> bool:
+        """Whether `update()` would adopt these values. Changes nothing."""
+        if not self.following:
+            return False
+        position = self._usable(latitude, longitude)
+        return position is not None and region_for(*position) is not None
+
+    def update(self, latitude: Any, longitude: Any) -> bool:
+        """Adopt a reported position. True when it was usable and applied."""
+        if not self.following:
+            return False
+        position = self._usable(latitude, longitude)
+        region = region_for(*position) if position else None
+        if position is None or region is None:
+            if self.source == POSITION_ENTITY:
+                self.source = POSITION_LAST_KNOWN
+            return False
+        self.latitude, self.longitude = position
+        self.region = region
+        self.source = POSITION_ENTITY
+        return True
+
+    @staticmethod
+    def _usable(latitude: Any, longitude: Any) -> tuple[float, float] | None:
+        """Both values as finite floats on the globe, or None."""
+        try:
+            lat, lon = float(latitude), float(longitude)
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(lat) and math.isfinite(lon)):
+            return None
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            return None
+        return lat, lon
+
+    def bbox(self, radius_km: float) -> tuple[float, float, float, float]:
+        """The box to request: exact for a fixed entry, coarse when following.
+
+        A fixed entry keeps the box it has always sent. Changing that here
+        would alter what every existing installation transmits, which is not
+        this feature's call to make.
+        """
+        if self.following:
+            return coarse_bbox_around(self.latitude, self.longitude, radius_km)
+        return bbox_around(self.latitude, self.longitude, radius_km)
+
+
 def normalize_confidence(value: Any) -> str | None:
     """Map VIIRS letters (l/n/h) and MODIS numbers (0-100) to low/nominal/high."""
     if value is None:
@@ -1587,6 +1708,20 @@ class FirmsClient:
         # Whichever host last accepted the key. Preferring it keeps the
         # fallback's extra request a once-per-client cost, not per fetch.
         self._host = FIRMS_HOSTS[0]
+
+    @property
+    def region(self) -> str:
+        """The regional service currently being asked."""
+        return self._region
+
+    def set_region(self, region: str) -> None:
+        """Point the client at another regional service.
+
+        For an entry whose search centre moves: FIRMS serves each region from
+        its own MapServer, and a box that has wandered out of one comes back
+        empty from it, with nothing to say why.
+        """
+        self._region = region
 
     async def fetch(
         self,

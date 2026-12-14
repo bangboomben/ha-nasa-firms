@@ -161,6 +161,14 @@ SENSORS: tuple[FirmsSensorDescription, ...] = (
             "auto_ignored_detections": c.data.auto_ignored_detections,
             # Fires, not detections: the field-fire switch hides a fire whole.
             "hidden_field_fires": c.data.hidden_field_fires,
+            # Where this entry is searching around: `configured` for the fixed
+            # point, `entity` while it follows a person or device, and
+            # `last_known` when that entity has stopped reporting a position.
+            # On every entry, so a template never has to ask whether it
+            # exists. Deliberately a word and nothing more -- no coordinates
+            # and no entity id, which would copy someone's whereabouts onto a
+            # second entity and into its history.
+            "position_source": c.position_source,
         },
     ),
     FirmsSensorDescription(

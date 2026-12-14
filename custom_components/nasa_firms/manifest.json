@@ -1,6 +1,7 @@
 {
   "domain": "nasa_firms",
   "name": "NASA FIRMS Wildfire Monitor",
+  "after_dependencies": ["person"],
   "codeowners": ["@bangboomben"],
   "config_flow": true,
   "documentation": "https://github.com/bangboomben/ha-nasa-firms",

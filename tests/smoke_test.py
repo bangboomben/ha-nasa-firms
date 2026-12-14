@@ -130,6 +130,143 @@ def test_smoke_offset() -> None:
     )
 
 
+# --- a search centre that follows someone ----------------------------------
+def _contains(outer: tuple, inner: tuple, slack: float = 1e-6) -> bool:
+    """Whether one (lat_s, lon_w, lat_n, lon_e) box lies inside another."""
+    return (
+        outer[0] <= inner[0] + slack
+        and outer[1] <= inner[1] + slack
+        and outer[2] >= inner[2] - slack
+        and outer[3] >= inner[3] - slack
+    )
+
+
+def test_coarse_bbox() -> None:
+    """The box NASA sees for a followed entry hides the exact position."""
+    print("coarse bbox")
+    coarse, exact = api.coarse_bbox_around, api.bbox_around
+    check("the grid is a tenth of a degree", near(api.FOLLOW_GRID_DEG, 0.1, 1e-9))
+    for label, lat, lon in (
+        ("mid-cell", 43.62, 3.93),
+        ("just inside a cell edge", 43.649, 3.949),
+        ("exactly on a cell edge", 43.65, 3.95),
+        ("at 70 N", 70.04, 25.04),
+        ("in the southern hemisphere", -33.94, 151.24),
+        ("west of Greenwich", 38.54, -121.46),
+    ):
+        check(
+            f"the full radius stays inside the box, {label}",
+            _contains(coarse(lat, lon, 100.0), exact(lat, lon, 100.0)),
+            f"coarse {coarse(lat, lon, 100.0)} exact {exact(lat, lon, 100.0)}",
+        )
+    check(
+        "a small radius is covered too",
+        _contains(coarse(43.649, 3.949, 5.0), exact(43.649, 3.949, 5.0)),
+    )
+    a, b = coarse(43.61, 3.91, 100.0), coarse(43.64, 3.94, 100.0)
+    check("two positions in one cell give the identical box", a == b, f"{a} vs {b}")
+    check(
+        "the next cell gives a different one",
+        coarse(43.61, 3.91, 100.0) != coarse(43.71, 3.91, 100.0),
+    )
+    lat_s, lon_w, lat_n, lon_e = coarse(43.62, 3.93, 100.0)
+    check(
+        "the box is centred on the grid, not on the person",
+        near((lat_s + lat_n) / 2, 43.6, 1e-6) and near((lon_w + lon_e) / 2, 3.9, 1e-6),
+        f"centre {(lat_s + lat_n) / 2}/{(lon_w + lon_e) / 2}",
+    )
+    ex = exact(43.62, 3.93, 100.0)
+    check(
+        "and only slightly larger than the exact one",
+        (lat_n - lat_s) - (ex[2] - ex[0]) <= 0.1 + 1e-6
+        and (lon_e - lon_w) - (ex[3] - ex[1]) <= 0.12,
+        f"lat +{(lat_n - lat_s) - (ex[2] - ex[0]):.4f} "
+        f"lon +{(lon_e - lon_w) - (ex[3] - ex[1]):.4f}",
+    )
+
+
+def test_search_centre() -> None:
+    """Where an entry searches, when it follows someone and when it does not."""
+    print("search centre")
+    fixed = api.SearchCentre(43.60, 3.90, "Europe")
+    check("a fixed centre reports the configured point", fixed.source == "configured")
+    check("a fixed centre ignores positions", fixed.update(48.85, 2.35) is False)
+    check(
+        "and stays exactly where it was",
+        (fixed.latitude, fixed.longitude, fixed.region) == (43.60, 3.90, "Europe"),
+    )
+    check(
+        "a fixed centre keeps today's exact box",
+        fixed.bbox(100.0) == api.bbox_around(43.60, 3.90, 100.0),
+    )
+
+    centre = api.SearchCentre(43.60, 3.90, "Europe", following=True)
+    check("before any fix it is the configured point", centre.source == "configured")
+    check(
+        "no position before any fix stays 'configured', not 'last_known'",
+        centre.update(None, None) is False and centre.source == "configured",
+    )
+    check("a usable position is adopted", centre.update(48.85, 2.35) is True)
+    check(
+        "the centre is then the entity's position",
+        (centre.latitude, centre.longitude, centre.source) == (48.85, 2.35, "entity"),
+    )
+    check(
+        "a followed centre asks for the coarse box",
+        centre.bbox(100.0) == api.coarse_bbox_around(48.85, 2.35, 100.0),
+    )
+    check("numeric strings are accepted", centre.update("48.86", "2.36") is True)
+    check("and parsed", near(centre.latitude, 48.86, 1e-9))
+
+    for label, lat, lon in (
+        ("missing coordinates", None, None),
+        ("half a position", 48.0, None),
+        ("text", "unknown", "unknown"),
+        ("NaN", float("nan"), 2.0),
+        ("infinity", 48.0, float("inf")),
+        ("a latitude off the globe", 123.0, 2.0),
+        ("a longitude off the globe", 48.0, 512.0),
+        ("a point no FIRMS region covers", 72.0, -40.0),
+    ):
+        applied = centre.update(lat, lon)
+        check(
+            f"{label} keeps the last position",
+            applied is False
+            and near(centre.latitude, 48.86, 1e-9)
+            and near(centre.longitude, 2.36, 1e-9)
+            and centre.region == "Europe",
+            f"got {centre.latitude}/{centre.longitude} {centre.region}",
+        )
+        check(f"{label} reads as 'last_known'", centre.source == "last_known")
+
+    check(
+        "asking whether a position would be adopted changes nothing",
+        centre.accepts(43.60, 3.90) is True
+        and centre.accepts(72.0, -40.0) is False
+        and centre.accepts(None, None) is False
+        and centre.source == "last_known"
+        and near(centre.latitude, 48.86, 1e-9),
+    )
+    check("a fixed centre accepts nothing", fixed.accepts(48.85, 2.35) is False)
+    check("a new fix recovers", centre.update(43.60, 3.90) and centre.source == "entity")
+    # Marrakesh lies south of Europe's extent: only the African service has it.
+    check("crossing into another service is a usable position", centre.update(31.6, -8.0))
+    check(
+        "the region follows",
+        centre.region == "Northern_and_Central_Africa",
+        f"got {centre.region}",
+    )
+    check("and comes back", centre.update(43.60, 3.90) and centre.region == "Europe")
+
+
+async def test_firms_region_switch() -> None:
+    """A client can be pointed at another regional service between fetches."""
+    print("firms region switch")
+    client = api.FirmsClient(object(), "k", "Europe")
+    client.set_region("Northern_and_Central_Africa")
+    check("the region is replaced", client.region == "Northern_and_Central_Africa")
+
+
 # --- FIRMS parsing --------------------------------------------------------
 # --- regions --------------------------------------------------------------
 def test_regions() -> None:
@@ -1937,6 +2074,9 @@ def main() -> int:
     test_geometry()
     test_smoke_offset()
     test_regions()
+    test_coarse_bbox()
+    test_search_centre()
+    asyncio.run(test_firms_region_switch())
     test_retired_satellites()
     test_confidence()
     test_intensity()

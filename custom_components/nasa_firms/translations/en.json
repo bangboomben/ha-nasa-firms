@@ -40,7 +40,8 @@
         "description": "Ignore zones configured: {zone_count}",
         "menu_options": {
           "filters": "Satellites and filters",
-          "zones": "Ignore zones"
+          "zones": "Ignore zones",
+          "follow": "Follow a person or device"
         }
       },
       "filters": {
@@ -58,6 +59,16 @@
           "wind_fires": "How many of the nearest fires get the wind at their own coordinates each cycle. Each fire is one MET Norway request per refresh; fires beyond this count carry no wind attributes.",
           "auto_ignore": "Learns which spots radiate month after month — factories, flare stacks, kilns — and hides their routine detections. A spot has to appear across 60 days before it counts, so this does nothing for the first two months. A detection much brighter than that spot's usual output is always shown, so a real fire next to a factory still comes through.",
           "hide_field_fires": "Hides small fires that burn on cropland during the day. These are usually farmers burning crop residue. Fires closer than 10 km are always shown. If a fire grows or keeps burning at night, it appears again. Olive groves, orchards and vineyards do not count as cropland."
+        }
+      },
+      "follow": {
+        "title": "Follow a person or device",
+        "description": "This entry searches around the fixed point from its setup. Pick a person or a device here and the search circle moves there on every 15-minute refresh; distances and directions are then measured from wherever that is.\n\nTo do that, the position is sent to NASA as the search box, rounded to about 10 km. The exact position does not leave Home Assistant.",
+        "data": {
+          "follow_entity": "Person or device"
+        },
+        "data_description": {
+          "follow_entity": "Leave empty for the fixed location. If the person or device stops reporting a position, the circle stays at the last one it had."
         }
       },
       "zones": {
@@ -85,7 +96,8 @@
       }
     },
     "error": {
-      "zone_radius_too_large": "That zone is too large. An ignore zone covers a known heat source, not a region — keep it to 20 km or less."
+      "zone_radius_too_large": "That zone is too large. An ignore zone covers a known heat source, not a region — keep it to 20 km or less.",
+      "no_position": "This entity reports no coordinates right now. Pick a person or a device tracker that has a GPS position."
     }
   },
   "services": {

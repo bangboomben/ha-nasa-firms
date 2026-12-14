@@ -6,8 +6,14 @@ import logging
 from dataclasses import dataclass, field
 
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
-from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, CONF_RADIUS
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import (
+    ATTR_LATITUDE,
+    ATTR_LONGITUDE,
+    CONF_LATITUDE,
+    CONF_LONGITUDE,
+    CONF_RADIUS,
+)
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -32,9 +38,9 @@ from .api import (
     PlaceIndex,
     PlaceMatch,
     SatelliteObservation,
+    SearchCentre,
     WeatherError,
     WindObservation,
-    bbox_around,
     cluster_hotspots,
     haversine_km,
     in_ignored_zone,
@@ -45,9 +51,11 @@ from .const import (
     CLUSTER_RADIUS_KM,
     CONF_AUTO_IGNORE,
     CONF_HIDE_FIELD_FIRES,
+    CONF_FOLLOW_ENTITY,
     CONF_IGNORE_ZONES,
     CONF_MIN_CONFIDENCE,
     CONF_MIN_FRP,
+    CONF_REGION,
     CONF_SATELLITES,
     CONF_WIND_FIRES,
     CONF_WINDOW,
@@ -194,8 +202,21 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         # would outlive the condition that raised it.
         self._truncation_reported: bool | None = None
         cfg = {**entry.data, **entry.options}
-        self.latitude: float = cfg[CONF_LATITUDE]
-        self.longitude: float = cfg[CONF_LONGITUDE]
+        # Optional person or device_tracker the search centre follows. Read
+        # from the options only: it is never part of the initial setup.
+        self.follow_entity: str | None = entry.options.get(CONF_FOLLOW_ENTITY) or None
+        # Where this entry searches. For a fixed entry that is the configured
+        # point for good; for a following one it is re-read from the entity at
+        # the top of every cycle, and the configured point is only what it
+        # starts from. All the rules are in api.SearchCentre.
+        self.centre = SearchCentre(
+            cfg[CONF_LATITUDE],
+            cfg[CONF_LONGITUDE],
+            entry.data[CONF_REGION],
+            following=self.follow_entity is not None,
+        )
+        # Latched, so a phone that is off for a day is one log line, not 96.
+        self._follow_failing = False
         self.radius_km: float = cfg.get(CONF_RADIUS, DEFAULT_RADIUS_M) / 1000
         # Filtered here as well as in the stored entry (see __init__.py): this
         # list is what gets fetched and what the pass prediction is built on,
@@ -226,13 +247,17 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         self._sources_store: Store = Store(
             hass, SOURCES_STORAGE_VERSION, f"{SOURCES_STORAGE_KEY}.{entry.entry_id}"
         )
-        self._bbox = bbox_around(self.latitude, self.longitude, self.radius_km)
         # Identifies which entry a fire belongs to. Every entry publishes its
         # fires under the same `nasa_firms` geo_location source, so a map card
         # fed by `geo_location_sources` mixes them — and since each fire's state
         # is its distance from *its own* entry's origin, a foreign fire shows a
         # believable but wrong number. Same form as the entry title.
-        self.origin = f"{self.latitude:.2f}/{self.longitude:.2f}"
+        #
+        # Always the configured point, also for an entry that follows someone.
+        # It names the entry: a card filter written against it must not break
+        # every time a person moves, and a moving value here would put that
+        # person's whereabouts on every single fire entity.
+        self.origin = f"{cfg[CONF_LATITUDE]:.2f}/{cfg[CONF_LONGITUDE]:.2f}"
         # cluster id -> entity_id, filled in by the geo_location entities once
         # Home Assistant has assigned them. Lets the aggregate sensors point at
         # the actual fire entity instead of guessing its slug.
@@ -242,6 +267,90 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         # after a restart the entities are rebuilt anyway, and every fire that
         # has not drifted since gets the same id from its coordinates.
         self._previous_clusters: list[FirmsCluster] = []
+
+    @property
+    def latitude(self) -> float:
+        """Latitude of the current search centre."""
+        return self.centre.latitude
+
+    @property
+    def longitude(self) -> float:
+        """Longitude of the current search centre."""
+        return self.centre.longitude
+
+    @property
+    def position_source(self) -> str:
+        """Which position the centre is: configured, entity or last_known."""
+        return self.centre.source
+
+    @callback
+    def _async_follow(self) -> None:
+        """Move the search centre to the followed entity, once per cycle.
+
+        Only here, at the top of a regular cycle, and never on the entity's
+        own state changes: NASA publishes new data every 15 minutes at best,
+        so fetching again because someone moved returns the same detections
+        for a shifted box. On a motorway that would be some fifteen requests
+        per cycle instead of two, with the wind lookups multiplied behind
+        them. The price is that distances trail a moving person by up to one
+        cycle.
+
+        Nothing here logs a coordinate or the entity id. A log is pasted into
+        bug reports as freely as a diagnostics file is.
+        """
+        if self.follow_entity is None:
+            return
+        state = self.hass.states.get(self.follow_entity)
+        attributes = state.attributes if state is not None else {}
+        applied = self.centre.update(
+            attributes.get(ATTR_LATITUDE), attributes.get(ATTR_LONGITUDE)
+        )
+        # The region travels with the centre. Set unconditionally: when the
+        # position was not usable the centre kept its old region, so this is
+        # then a no-op.
+        self.client.set_region(self.centre.region)
+        if applied:
+            if self._follow_failing:
+                _LOGGER.info("The followed entity reports a position again")
+            self._follow_failing = False
+        elif not self._follow_failing:
+            self._follow_failing = True
+            _LOGGER.warning(
+                "The followed entity has no usable position (missing, without "
+                "coordinates, or outside every FIRMS region); searching around "
+                "the %s position until it does",
+                "last known"
+                if self.centre.source != "configured"
+                else "configured",
+            )
+
+    @callback
+    def async_followed_entity_changed(
+        self, event: Event[EventStateChangedData] | None = None
+    ) -> None:
+        """Refresh once when the followed entity first has a position.
+
+        The only thing its state changes are used for. After a restart the
+        first cycle can run before the entity exists, and without this the
+        entry would sit on the configured point for a full 15 minutes while
+        looking perfectly healthy. Once a position is held this returns at
+        the first line, so ordinary movement never reaches the network.
+
+        `accepts()` rather than a bare "has coordinates": a tracker reporting
+        from somewhere no FIRMS region covers would otherwise ask for a
+        refresh on every single update, each one ending where it started.
+
+        Carries @callback because it is an async_track_* target -- see the
+        note on the nudge in geo_location.py.
+        """
+        if self.follow_entity is None or self.centre.source == "entity":
+            return
+        state = self.hass.states.get(self.follow_entity)
+        if state is None or not self.centre.accepts(
+            state.attributes.get(ATTR_LATITUDE), state.attributes.get(ATTR_LONGITUDE)
+        ):
+            return
+        self.hass.async_create_task(self.async_request_refresh())
 
     async def async_load_sources(self) -> None:
         """Restore the learned source history before the first refresh.
@@ -256,9 +365,14 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         )
 
     async def _async_update_data(self) -> FirmsData:
+        self._async_follow()
+        # Built per cycle rather than once: for a following entry it moves
+        # with the centre, and for a fixed one this is the same box every
+        # time.
+        bbox = self.centre.bbox(self.radius_km)
         results = await asyncio.gather(
             *(
-                self.client.fetch(sat, self.window, self._bbox, FETCH_COUNT)
+                self.client.fetch(sat, self.window, bbox, FETCH_COUNT)
                 for sat in self.satellites
             ),
             return_exceptions=True,

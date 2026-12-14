@@ -13,6 +13,8 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.const import (
+    ATTR_LATITUDE,
+    ATTR_LONGITUDE,
     CONF_LATITUDE,
     CONF_LOCATION,
     CONF_LONGITUDE,
@@ -23,6 +25,8 @@ from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
+    EntitySelector,
+    EntitySelectorConfig,
     LocationSelector,
     LocationSelectorConfig,
     NumberSelector,
@@ -50,6 +54,7 @@ from .api import (
 from .const import (
     CONF_AUTO_IGNORE,
     CONF_HIDE_FIELD_FIRES,
+    CONF_FOLLOW_ENTITY,
     CONF_IGNORE_ZONES,
     CONF_MAP_KEY,
     CONF_MIN_CONFIDENCE,
@@ -118,6 +123,21 @@ FIELD_FIRE_SCHEMA = {
         CONF_HIDE_FIELD_FIRES, default=DEFAULT_HIDE_FIELD_FIRES
     ): BooleanSelector(),
 }
+
+# Options flow only, and a step of its own rather than one more field among
+# the filters: choosing an entity here sends someone's whereabouts to NASA,
+# and that has to be said where it cannot be scrolled past -- a step has a
+# description, a field only has a hint underneath it.
+#
+# No `zone`. A zone does not move, and a fixed point is what the map pin in
+# the setup already sets. No default either, so the field can be emptied.
+FOLLOW_SCHEMA = vol.Schema(
+    {
+        vol.Optional(CONF_FOLLOW_ENTITY): EntitySelector(
+            EntitySelectorConfig(domain=["person", "device_tracker"])
+        ),
+    }
+)
 
 # Shared between initial setup and the options flow.
 FILTER_SCHEMA = {
@@ -310,7 +330,7 @@ class NasaFirmsOptionsFlow(OptionsFlow):
         """Offer the two halves of the options: filters and ignore zones."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["filters", "zones"],
+            menu_options=["filters", "zones", "follow"],
             description_placeholders={"zone_count": str(len(self.zones))},
         )
 
@@ -345,6 +365,45 @@ class NasaFirmsOptionsFlow(OptionsFlow):
             },
         )
         return self.async_show_form(step_id="filters", data_schema=schema)
+
+    async def async_step_follow(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick a person or device for the search centre to follow, or none."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            entity_id = user_input.get(CONF_FOLLOW_ENTITY)
+            # An emptied optional field is simply absent from user_input, so
+            # the old value has to be dropped first or following could never
+            # be switched off again.
+            options = {
+                k: v for k, v in self.options.items() if k != CONF_FOLLOW_ENTITY
+            }
+            if not entity_id:
+                return self.async_create_entry(data=options)
+            state = self.hass.states.get(entity_id)
+            if (
+                state is None
+                or state.attributes.get(ATTR_LATITUDE) is None
+                or state.attributes.get(ATTR_LONGITUDE) is None
+            ):
+                # A tracker fed by a router or by Bluetooth knows "home" and
+                # "away" and never a coordinate. Accepting it would leave the
+                # entry on its fixed point for good, looking as if it followed.
+                errors["base"] = "no_position"
+            else:
+                return self.async_create_entry(
+                    data={**options, CONF_FOLLOW_ENTITY: entity_id}
+                )
+        current = (user_input or {}).get(CONF_FOLLOW_ENTITY) or self.options.get(
+            CONF_FOLLOW_ENTITY
+        )
+        schema = self.add_suggested_values_to_schema(
+            FOLLOW_SCHEMA, {CONF_FOLLOW_ENTITY: current} if current else {}
+        )
+        return self.async_show_form(
+            step_id="follow", data_schema=schema, errors=errors
+        )
 
     async def async_step_zones(
         self, user_input: dict[str, Any] | None = None
