@@ -128,3 +128,35 @@ README and the bundle's header.
   precision are open. Separate decision.
 - Start only after the CelesTrak and Suomi NPP changes are merged; they touch
   the same files.
+
+## Built and live-tested (2026-12-14)
+
+Built as described above, with two things the build added: the per-pass count
+reaches past a cluster's edge (same satellite, within ten minutes, chained at
+1.5 km), and the bundle came out at 0.78 MB, 23 ms to load, about 1 MB in
+memory.
+
+One live run on the maintainer's instance, Home Assistant 2026.12.2, two
+entries:
+
+- Every fire of both entries carried `on_cropland`; the grid loaded with
+  1,191 tiles; no warnings.
+- With the switch on for one entry in arable lowland, 5 of 7 fires were
+  hidden. All five were on cropland, daytime, under 15 MW and beyond 10 km.
+  Both fires that stayed were off cropland. The other entry was unaffected.
+- Switched off again, the seven fires were back unchanged.
+
+One of the five sits exactly on the limit and is worth knowing about: three
+passes saw it over 1 h 38 min (1, 1 and 3 detections, strongest 10.45 MW).
+The largest pass had three detections, so the rule hid it; a fourth pixel in
+that pass would have kept it visible. The rule does not count how often or for
+how long a burn was seen. Checked against NASA's public archive files.
+
+Not shown by the live run:
+
+- a fire inside 10 km,
+- a hidden fire coming back,
+- the options form as rendered (the switch was set through the API).
+
+The first two are covered by tests against real Home Assistant only, which are
+kept out of tree until the repo has a test harness.
