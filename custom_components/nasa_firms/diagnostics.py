@@ -20,12 +20,20 @@ from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
 
 from .api import SOURCE_MIN_SPAN_DAYS
-from .const import CONF_IGNORE_ZONES, CONF_MAP_KEY, CONF_REGION, FETCH_COUNT
+from .const import CONF_FOLLOW_ENTITY, CONF_IGNORE_ZONES, CONF_MAP_KEY, FETCH_COUNT
 from .coordinator import NasaFirmsConfigEntry
 
 # `async_redact_data` walks nested dicts and lists, so the coordinates inside
 # each ignore zone are covered by the same two keys as the entry's own.
-TO_REDACT = {CONF_MAP_KEY, CONF_LATITUDE, CONF_LONGITUDE, "location"}
+# The followed entity is redacted for the same reason the coordinates are: its
+# id is usually a person's name.
+TO_REDACT = {
+    CONF_MAP_KEY,
+    CONF_LATITUDE,
+    CONF_LONGITUDE,
+    "location",
+    CONF_FOLLOW_ENTITY,
+}
 
 
 async def async_get_config_entry_diagnostics(
@@ -44,7 +52,10 @@ async def async_get_config_entry_diagnostics(
         "setup": {
             # The region is derived from the coordinates, so it is the one
             # place a location problem shows up without printing the location.
-            "region": entry.data.get(CONF_REGION),
+            # Read from the client, not from the entry: an entry that follows
+            # someone changes service as they travel, and the one stored at
+            # setup would then describe a place they have left.
+            "region": coordinator.client.region,
             "radius_km": coordinator.radius_km,
             "satellites": coordinator.satellites,
             "window": coordinator.window,
@@ -53,6 +64,12 @@ async def async_get_config_entry_diagnostics(
             "ignore_zones": len(zones),
             "ignore_zone_radii_m": [z.get("radius") for z in zones],
             "auto_ignore": coordinator.auto_ignore,
+        },
+        # Whether the search centre moves, and which position it is on right
+        # now. Not whom it follows and not where that is.
+        "following": {
+            "enabled": coordinator.follow_entity is not None,
+            "position_source": coordinator.position_source,
         },
         # The automatic ignores decide on their own, so "why is that fire not
         # showing up" has to be answerable from here. No cell keys: a key is
