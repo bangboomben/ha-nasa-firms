@@ -9,5 +9,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/bangboomben/ha-nasa-firms/issues",
   "requirements": [],
-  "version": "0.9.1"
+  "version": "0.10.0"
 }

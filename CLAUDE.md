@@ -185,7 +185,7 @@ Thread feedback drives the roadmap:
   rebuilds them from coordinates, which is the gap 0.7.0's persisted state
   closes.
 
-- **An entry can follow a person or device** (issue #9, built 2026-12-14,
+- **An entry can follow a person or device** (issue #9, shipped in v0.10.0,
   design record in `docs/TASK-follow-entity.md`). Three decisions not to
   re-litigate without new evidence. *It re-centres on the regular cycle only*:
   a refetch on movement returns the same NASA data for a shifted box, costs
@@ -237,7 +237,7 @@ intense" sensor entity** — one entity per ranking would triple the same
 attributes, the pointer is the pattern.
 
 **A FIRMS refusal is not a verdict on the key (verified 2026-12-14, live
-service; not released yet).** The WFS answers `HTTP 403 Exceeding allowed
+service; shipped in v0.10.0).** The WFS answers `HTTP 403 Exceeding allowed
 transaction limit.` for a key over its limit *and* for a key that was never
 registered — same status, same sentence, on both hosts. **Do not try again to
 read the reason out of the response.** The CSV API does say `Invalid MAP_KEY.`
@@ -271,7 +271,7 @@ request costs one or two transactions, an `area` CSV for the whole world 36
 per day. **Test downloads and archive queries never run on a key a live
 installation polls with** — that is how the limit ran out.
 
-**Suomi NPP is retired (2026-12-14; not released yet).** No fire data since
+**Suomi NPP is retired (2026-12-14; shipped in v0.10.0).** No fire data since
 2026-11-02, 15:40 UTC; NOAA's notice lists the outage as permanent. The WFS
 layer still answers 200 with zero features in all twelve regions and the public
 `SUOMI_VIIRS_C2_Global_*` CSVs are header-only — an empty layer looks healthy,
@@ -285,7 +285,7 @@ at 'satellites'`). The next satellite to go will need the same three steps,
 and nothing in the repo notices one going silent — a scheduled check of the
 key-free global CSVs would, and is not built.
 
-**Terra is out of the pass prediction (2026-12-14; not released yet).** NASA
+**Terra is out of the pass prediction (2026-12-14; shipped in v0.10.0).** NASA
 ended its observations on 2026-12-01. This one cannot be seen on the layer at
 all: `modis` combined Terra and Aqua and goes on delivering for Aqua. It shows
 only in the `satellite` column of `MODIS_C6_1_Global_7d.csv` (`A` Aqua, `T`
@@ -308,7 +308,7 @@ setup retry run as *background* tasks, so a test has to
 `await hass.async_block_till_done(wait_background_tasks=True)` after moving
 the clock, or it asserts one cycle behind.
 
-**Field fires (built 2026-12-14; not released yet).** Design and evidence in
+**Field fires (built 2026-12-14; shipped in v0.10.0).** Design and evidence in
 `docs/TASK-field-fire-filter.md`. Every fire carries `on_cropland`, and one
 options switch, off by default, hides the typical field burn: on cropland,
 daytime only, at most three detections per satellite pass, every detection
