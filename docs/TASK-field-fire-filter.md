@@ -43,11 +43,13 @@ One new switch next to the existing filters:
 
 A cluster is hidden only if all of these hold:
 
-- detected during the day (local solar time, computed from the acquisition
+- every detection was made during the day (local solar time, computed from the acquisition
   time and the longitude; the WFS feed carries no day/night flag)
-- at most 3 detections
-- below 15 MW
-- at least half cropland under the detection
+- at most 3 detections from any single overpass (the integration merges
+  satellites and overpasses of two days into one fire, so a plain count would
+  punish a burn merely for being seen twice)
+- every detection below 15 MW
+- the fire's position lies in a cropland cell of the shipped grid
 - more than 10 km from the entry's centre
 
 The thresholds are fixed. They are the tested ones; a slider would offer
@@ -85,7 +87,9 @@ the marked detections lay within 10 km of the centre.
   mapped burns.
 - In Greece 0.4 % of marked places grew into something large within three
   days. Whether those were large stubble burns or wildfires is not known.
-- Tested in four regions of southern Europe, nowhere else.
+- Tested in four regions of southern Europe, nowhere else, and on archive
+  data grouped per overpass. The integration's own merging across overpasses
+  was not replayed; the per-overpass wording of the rule is the translation.
 
 ## Approaches
 
