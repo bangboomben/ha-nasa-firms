@@ -247,10 +247,10 @@ per day. **Test downloads and archive queries never run on a key a live
 installation polls with** — that is how the limit ran out.
 
 **Suomi NPP is retired (2026-12-14; not released yet).** No fire data since
-2026-11-02. The WFS layer still answers 200 with zero features in all twelve
-regions and the public `SUOMI_VIIRS_C2_Global_*` CSVs are header-only — an
-empty layer looks healthy, which is why nothing flagged it for six weeks. It
-is gone from `SATELLITES`, from the defaults and from `ORBIT_SATELLITES`.
+2026-11-02, 15:40 UTC; NOAA's notice lists the outage as permanent. The WFS
+layer still answers 200 with zero features in all twelve regions and the public
+`SUOMI_VIIRS_C2_Global_*` CSVs are header-only — an empty layer looks healthy,
+which is why nothing flagged it for six weeks. It is gone from `SATELLITES`, from the defaults and from `ORBIT_SATELLITES`.
 Stored selections are cleaned at setup by `_async_retire_satellites`, data and
 options separately because options override data as a whole; a selection that
 would end up empty takes the defaults. **That migration is not tidiness:** the
@@ -259,6 +259,17 @@ form holding a value the selector no longer offers (`Schema validation failed
 at 'satellites'`). The next satellite to go will need the same three steps,
 and nothing in the repo notices one going silent — a scheduled check of the
 key-free global CSVs would, and is not built.
+
+**Terra is out of the pass prediction (2026-12-14; not released yet).** NASA
+ended its observations on 2026-12-01. This one cannot be seen on the layer at
+all: `modis` combined Terra and Aqua and goes on delivering for Aqua. It shows
+only in the `satellite` column of `MODIS_C6_1_Global_7d.csv` (`A` Aqua, `T`
+Terra) — on 2026-12-14 all 40,157 rows were `A` — so a check for silent
+satellites has to count per spacecraft, not per layer. Nothing is migrated: the
+key `modis` stays, only its label and its `ORBIT_SATELLITES` row changed. Aqua
+has no announced end date; NASA's 2026 senior review recommends running it into
+fiscal year 2027. The Earthdata pages answer automated requests with 403 and
+open in a browser.
 
 The same look at the data corrected a README claim: three VIIRS satellites
 never shrank the wait "to a few hours". Their looks at one place fall into the

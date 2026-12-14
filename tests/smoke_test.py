@@ -199,6 +199,12 @@ def test_retired_satellites() -> None:
         "a selection without retired satellites is left alone",
         supported(["modis", "noaa21"], default) == ["modis", "noaa21"],
     )
+    # Terra stopped on 2026-12-01. It shared the MODIS layer with Aqua, so the
+    # layer keeps delivering and only the spacecraft behind it changed.
+    spacecraft = {s.key for group in api.ORBIT_SATELLITES.values() for s in group}
+    check("no pass is predicted for Terra", "terra" not in spacecraft, f"got {spacecraft}")
+    check("the selector does not promise Terra", "Terra" not in api.SATELLITES["modis"])
+    check("MODIS itself stays on offer, for Aqua", "Aqua" in api.SATELLITES["modis"])
 
 
 def test_confidence() -> None:
@@ -1215,7 +1221,7 @@ def test_configured_spacecraft() -> None:
     default = expand(["noaa20", "noaa21", "snpp"])
     check("a retired source predicts no passes", [s.key for s in default] == ["noaa20", "noaa21"])
     modis = expand(["modis"])
-    check("MODIS expands to Terra and Aqua", [s.key for s in modis] == ["terra", "aqua"])
+    check("MODIS predicts Aqua's passes only", [s.key for s in modis] == ["aqua"])
     deduped = expand(["noaa20", "noaa20", "modis"])
     check("duplicate sources do not duplicate spacecraft", len({s.norad_id for s in deduped}) == len(deduped))
     check("unknown source is ignored", expand(["unknown"]) == [])

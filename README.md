@@ -86,11 +86,19 @@ radiative power, [ignore zones](#ignore-zones) and
 [learned heat sources](#learned-heat-sources) can all be changed later via the
 entry's *Configure* dialog.
 
-The satellites on offer are NOAA-20 and NOAA-21 (both VIIRS) and Terra/Aqua
-(MODIS). Suomi NPP was a third VIIRS source until its fire data ended on
-2026-11-02. An entry that still had it selected drops it by itself, and one
-that watched nothing else switches to NOAA-20 and NOAA-21 — the same
-instrument on the two satellites that still deliver.
+The satellites on offer are NOAA-20 and NOAA-21 (both VIIRS) and Aqua (MODIS).
+Two others have stopped, and neither needs anything from you:
+
+- **Suomi NPP** was a third VIIRS source until its
+  [fire data ended on 2026-11-02](https://www.earthdata.nasa.gov/data/alerts-outages/reminder-new-suomi-npp-observations-cease-november-2-2026).
+  An entry that still had it selected drops it by itself, and one that watched
+  nothing else switches to NOAA-20 and NOAA-21 — the same instrument on the two
+  satellites that still deliver.
+- **Terra** shared the MODIS source with Aqua until its
+  [observations ended on 2026-12-01](https://www.earthdata.nasa.gov/data/alerts-outages/new-terra-observations-cease-december-1-2026).
+  An entry with MODIS selected keeps it and gets Aqua's detections. Terra was
+  the only one of these that passed in the morning; Aqua flies in the same
+  afternoon orbit as the two NOAA satellites.
 
 **The radius tops out at 500 km.** FIRMS returns at most 1000 detections per
 satellite per request, and a large enough area hits that ceiling — at which

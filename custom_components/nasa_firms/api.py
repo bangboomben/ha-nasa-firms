@@ -50,10 +50,13 @@ EARTH_DIAMETER_KM = 12742.0
 # add it back because the layer still exists: checked on 2026-12-14, it answers
 # HTTP 200 in all twelve regions, with zero features everywhere. Entries that
 # still have it stored go through supported_satellites().
+#
+# "modis" names Aqua alone since NASA ended Terra's observations on 2026-12-01.
+# Both shared this layer, so the key stays and no stored selection changes.
 SATELLITES = {
     "noaa20": "VIIRS · NOAA-20 (JPSS-1)",
     "noaa21": "VIIRS · NOAA-21 (JPSS-2)",
-    "modis": "MODIS · Terra/Aqua",
+    "modis": "MODIS · Aqua",
 }
 
 
@@ -633,16 +636,14 @@ class OrbitSatellite:
         return self.swath_km / 2.0
 
 
-# FIRMS source -> physical spacecraft.  VIIRS sources map one-to-one; the
-# selectable MODIS source combines Terra and Aqua, so both observation
-# opportunities must participate when MODIS is configured.
+# FIRMS source -> the spacecraft that still deliver to it.  A tuple, because a
+# source can combine several: MODIS was Terra and Aqua until Terra stopped on
+# 2026-12-01.  A spacecraft that has stopped must leave this table even while
+# its layer goes on, or the sensor announces passes that observe nothing.
 ORBIT_SATELLITES: dict[str, tuple[OrbitSatellite, ...]] = {
     "noaa20": (OrbitSatellite("noaa20", "NOAA-20", 43013, 3040.0),),
     "noaa21": (OrbitSatellite("noaa21", "NOAA-21", 54234, 3040.0),),
-    "modis": (
-        OrbitSatellite("terra", "Terra", 25994, 2330.0),
-        OrbitSatellite("aqua", "Aqua", 27424, 2330.0),
-    ),
+    "modis": (OrbitSatellite("aqua", "Aqua", 27424, 2330.0),),
 }
 
 
