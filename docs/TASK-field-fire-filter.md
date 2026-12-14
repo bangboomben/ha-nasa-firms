@@ -47,7 +47,9 @@ A cluster is hidden only if all of these hold:
   time and the longitude; the WFS feed carries no day/night flag)
 - at most 3 detections from any single overpass (the integration merges
   satellites and overpasses of two days into one fire, so a plain count would
-  punish a burn merely for being seen twice)
+  punish a burn merely for being seen twice). The count includes same-pass
+  detections chained to the fire within 1.5 km, because a fire line is split
+  into several clusters and each piece alone would look small
 - every detection below 15 MW
 - the fire's position lies in a cropland cell of the shipped grid
 - more than 10 km from the entry's centre

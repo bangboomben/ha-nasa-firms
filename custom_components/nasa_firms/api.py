@@ -408,7 +408,8 @@ class FirmsCluster:
     # The three below feed is_field_fire() and nothing else. They describe the
     # member detections, which the fields above have already collapsed: `frp`
     # is the strongest member and `detections` counts every satellite and every
-    # overpass of the window together.
+    # overpass of the window together. `max_pass_detections` looks past the
+    # cluster's own edge on purpose — see _pass_group_sizes().
     all_daytime: bool = False
     max_pass_detections: int = 0
     max_frp: float | None = None
@@ -498,16 +499,22 @@ FIELD_FIRE_MAX_FRP = 15.0
 FIELD_FIRE_MIN_DISTANCE_KM = 10.0
 
 
-def is_daytime(acq_datetime: str | None, longitude: float) -> bool | None:
-    """Whether a detection was made between 06:00 and 18:00 local solar time.
+# Detections of one satellite that lie within this distance and this many
+# minutes of each other are one look at one fire. The distance is a little
+# over a MODIS pixel, so a line of fire chains together along its length.
+FIELD_FIRE_PASS_LINK_KM = 1.5
+FIELD_FIRE_PASS_LINK_MINUTES = 10
 
-    The WFS carries no day/night flag, so it is derived from the acquisition
-    time and the longitude: fifteen degrees are one hour. None when the time
-    is missing or unreadable — unknown, which is not the same as night.
-    """
+
+def _acq_time(acq_datetime: str | None) -> datetime | None:
+    """The acquisition time as UTC, or None without a usable time of day."""
     if not acq_datetime:
         return None
     text = acq_datetime.strip()
+    # A bare date would parse as midnight, and midnight UTC is broad daylight
+    # in East Asia: no time of day means no answer.
+    if ":" not in text:
+        return None
     # _parse_feature() stores "2026-11-21 13:30 UTC"; ISO is accepted as well
     # so the rule does not go blind if that ever changes.
     if text.endswith(" UTC"):
@@ -516,18 +523,78 @@ def is_daytime(acq_datetime: str | None, longitude: float) -> bool | None:
         when = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if when.tzinfo is not None:
-        when = when.astimezone(timezone.utc)
+    if when.tzinfo is None:
+        return when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc)
+
+
+def is_daytime(acq_datetime: str | None, longitude: float) -> bool | None:
+    """Whether a detection was made between 06:00 and 18:00 local solar time.
+
+    The WFS carries no day/night flag, so it is derived from the acquisition
+    time and the longitude: fifteen degrees are one hour. None when the time
+    is missing or unreadable — unknown, which is not the same as night.
+    """
+    when = _acq_time(acq_datetime)
+    if when is None:
+        return None
     solar_hour = (when.hour + when.minute / 60.0 + longitude / 15.0) % 24.0
     return 6.0 <= solar_hour < 18.0
 
 
-def _member_facts(members: list[FirmsHotspot]) -> dict[str, Any]:
+def _pass_group_sizes(hotspots: list[FirmsHotspot]) -> list[int]:
+    """For each detection, how many detections its satellite pass saw there.
+
+    Detections of one satellite, minutes apart and chained by distance, form
+    one group; each detection gets its group's size. This is deliberately
+    wider than a cluster. Clusters are cut at a fixed radius around their
+    strongest pixel, so a fire line a few kilometres long falls apart into
+    several of them with three pixels each — and every piece, judged alone,
+    would look like a small burn.
+    """
+    parent = list(range(len(hotspots)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    times = [_acq_time(h.acq_datetime) for h in hotspots]
+    # Latitude bands a link-distance high, so only neighbours are compared.
+    band_deg = FIELD_FIRE_PASS_LINK_KM / 111.0
+    bands: dict[tuple[str, int], list[int]] = {}
+    for i, h in enumerate(hotspots):
+        bands.setdefault((h.satellite, int(math.floor(h.latitude / band_deg))), []).append(i)
+    window = FIELD_FIRE_PASS_LINK_MINUTES * 60.0
+    for (satellite, band), members in bands.items():
+        for other_band in (band, band + 1):
+            others = bands.get((satellite, other_band), ())
+            for i in members:
+                for j in others:
+                    if other_band == band and j <= i:
+                        continue
+                    if times[i] is None or times[j] is None:
+                        continue
+                    if abs((times[i] - times[j]).total_seconds()) > window:
+                        continue
+                    a, b = hotspots[i], hotspots[j]
+                    if (
+                        haversine_km(a.latitude, a.longitude, b.latitude, b.longitude)
+                        <= FIELD_FIRE_PASS_LINK_KM
+                    ):
+                        parent[find(i)] = find(j)
+    sizes: dict[int, int] = {}
+    for i in range(len(hotspots)):
+        root = find(i)
+        sizes[root] = sizes.get(root, 0) + 1
+    return [sizes[find(i)] for i in range(len(hotspots))]
+
+
+def _member_facts(
+    members: list[FirmsHotspot], pass_size: dict[int, int]
+) -> dict[str, Any]:
     """What is_field_fire() needs to know about a cluster's detections."""
-    per_pass: dict[tuple[str, str | None], int] = {}
-    for h in members:
-        key = (h.satellite, h.acq_datetime)
-        per_pass[key] = per_pass.get(key, 0) + 1
     frps = [h.frp for h in members]
     return {
         # A member with an unknown time makes this False: the rule may only
@@ -535,7 +602,7 @@ def _member_facts(members: list[FirmsHotspot]) -> dict[str, Any]:
         "all_daytime": all(
             is_daytime(h.acq_datetime, h.longitude) is True for h in members
         ),
-        "max_pass_detections": max(per_pass.values()),
+        "max_pass_detections": max(pass_size[id(h)] for h in members),
         "max_frp": None if any(f is None for f in frps) else max(frps),
     }
 
@@ -593,6 +660,11 @@ def cluster_hotspots(
     behaviour this function had before.
     """
     ordered = sorted(hotspots_with_distance, key=lambda hd: -(hd[0].frp or 0.0))
+    everything = [hotspot for hotspot, _ in ordered]
+    pass_size = {
+        id(hotspot): size
+        for hotspot, size in zip(everything, _pass_group_sizes(everything))
+    }
     raw: list[dict[str, Any]] = []
     for hotspot, dist in ordered:
         target = None
@@ -652,7 +724,7 @@ def cluster_hotspots(
                 acq_datetime=c["acq"],
                 bearing=round(brg) if brg is not None else None,
                 direction=cardinal(brg) if brg is not None else None,
-                **_member_facts(c["members"]),
+                **_member_facts(c["members"], pass_size),
             )
         )
     clusters.sort(key=lambda c: c.distance_km)
@@ -1633,11 +1705,18 @@ class FirmsClient:
         acq = None
         if props.get("acq_date"):
             # acq_time arrives as HHMM, sometimes float-formatted ("1134.0").
-            try:
-                t = f"{int(float(props.get('acq_time') or 0)):04d}"
-            except (TypeError, ValueError):
-                t = "0000"
-            acq = f"{props['acq_date']} {t[:2]}:{t[2:]} UTC"
+            # Without a usable time only the date is kept. Midnight is not a
+            # stand-in: "00:00 UTC" is a real pass time, and early afternoon
+            # in East Asia, where it would read as a daytime detection.
+            acq = str(props["acq_date"])
+            raw_time = props.get("acq_time")
+            if raw_time is not None and raw_time != "":
+                try:
+                    t = f"{int(float(raw_time)):04d}"
+                except (TypeError, ValueError):
+                    t = ""
+                if t:
+                    acq = f"{props['acq_date']} {t[:2]}:{t[2:]} UTC"
 
         # No `daynight`, on purpose. The layer schema declares the field —
         # DescribeFeatureType lists it as a string — but the GeoJSON never

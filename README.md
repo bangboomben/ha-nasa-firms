@@ -179,7 +179,9 @@ nothing to tune. A fire is hidden only while all of this is true:
 
 - it lies on cropland,
 - every detection of it was made during the day,
-- no satellite pass saw more than three detections of it,
+- no satellite pass saw more than three detections of it, counting the
+  detections right next to it as well, so a line of fire is never hidden
+  piece by piece,
 - every detection was weaker than 15 MW,
 - it is more than 10 km away from the point you are watching.
 
@@ -197,18 +199,28 @@ What you give up, so you can decide:
 - **"Cropland" means annual crops**: cereals, maize, rice, vegetables. Olive
   groves, orchards and vineyards count as trees or shrubs in the source data,
   so prunings burnt there are *not* hidden.
-- **It was checked in southern Europe only.** Against Portugal's national fire
-  register for 2023 to 2025, the rule would have hidden 4 of 1,480 wildfires at
-  their first sighting, the largest of them 18 ha, and none of the 164 that
-  reached 100 ha. Against mapped burn scars it hid none of 368 in southern
-  France and 4 of 439 in Greece, the largest 137 ha. Elsewhere it is untested.
-- **How much it removes depends on the land.** In those three regions it
-  marked 9 %, 5 % and 41 % of the detections that left no burn scar. In hill
-  and forest country expect it to do very little.
-- The check ran on NASA's archive, one satellite pass at a time. The
-  integration merges passes of up to two days into one fire, and the rule was
-  written to count per pass for that reason, but that last step was not
-  replayed against the archive.
+- **It was checked in southern Europe only**, in four regions, on data from
+  2023 to 2026. Elsewhere it is untested.
+
+  | Region | Detections the rule marks | Mapped burn scars marked at first sighting |
+  |---|---|---|
+  | Lowland northern Greece (where the thresholds were set) | 66 % | 1 of 87 (50 ha) |
+  | Rest of Greece | 41 % | 4 of 439 (largest 137 ha) |
+  | Southern France | 9 % | 0 of 368 |
+  | Portugal | 5 % | 0 of 1,380 |
+
+  Against Portugal's national fire register the rule marked 4 of 1,480
+  wildfires at their first sighting, the largest of them 18 ha, and none of
+  the 164 that reached 100 ha.
+- **Some marked places do grow.** In Greece 0.4 % of them turned into
+  something large within three days. Whether those were big stubble burns or
+  wildfires is not known.
+- **How much it removes depends on the land**, as the table shows: a lot on an
+  arable plain, very little in hill and forest country.
+- **The check and the integration are not the same code.** The figures come
+  from NASA's archive, grouped one satellite pass at a time. The integration
+  groups detections its own way, and that grouping was not replayed against
+  the archive. Where the two differ, the integration was built to hide less.
 
 The grid is ESA WorldCover 2021 reduced to "at least half cropland, yes or no"
 in cells of about 2 km. It adds 0.8 MB to the download.

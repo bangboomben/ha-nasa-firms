@@ -447,6 +447,71 @@ def test_field_fire_rule() -> None:
     check("closer than 10 km is never a field fire", not api.is_field_fire(close, True))
 
 
+def test_field_fire_line_and_missing_time() -> None:
+    """Review findings: a fire line must not be hidden in pieces, nor a timeless detection."""
+    print("field fires: fire lines and missing times")
+    origin = (43.60, 3.90)
+
+    def line(n, step_deg, strongest=0, sat="noaa21", minute=30):
+        # A row of pixels running north; `strongest` picks which one leads.
+        return [
+            (
+                api.FirmsHotspot(
+                    43.70 + i * step_deg,
+                    4.20,
+                    sat,
+                    frp=6.0 if i == strongest else 4.0,
+                    acq_datetime=f"2026-11-21 13:{minute:02d} UTC",
+                ),
+                31.0 + i * step_deg * 111.0,
+            )
+            for i in range(n)
+        ]
+
+    def hidden_of(spots):
+        clusters = api.cluster_hotspots(spots, 1.0, origin)
+        _, hidden = api.split_field_fires(clusters, {c.id: True for c in clusters})
+        return len(clusters), len(hidden)
+
+    # VIIRS pixels are 375 m apart: 0.0034 degrees of latitude.
+    for n, lead in ((8, 0), (12, 0), (8, 4)):
+        count, hidden = hidden_of(line(n, 0.0034, lead))
+        check(f"a line of {n} VIIRS pixels (strongest #{lead}) is not hidden", hidden == 0, f"{hidden} of {count} clusters hidden")
+    count, hidden = hidden_of(line(6, 0.010))
+    check("six MODIS pixels 1.1 km apart are not hidden", hidden == 0, f"{hidden} of {count}")
+    count, hidden = hidden_of(line(3, 0.0034))
+    check("three pixels in a row still are a field fire", (count, hidden) == (1, 1), f"{hidden} of {count}")
+
+    # One pass can straddle a minute boundary.
+    spots = line(3, 0.0034, minute=30) + [
+        (api.FirmsHotspot(43.70 + i * 0.0034, 4.203, "noaa21", frp=4.0, acq_datetime="2026-11-21 13:31 UTC"), 31.0)
+        for i in range(2)
+    ]
+    count, hidden = hidden_of(spots)
+    check("five pixels across a minute boundary are one pass", hidden == 0, f"{hidden} of {count}")
+
+    # Two separate small burns 5 km apart stay two field fires.
+    far = line(2, 0.0034) + [
+        (api.FirmsHotspot(43.75, 4.20, "noaa21", frp=4.0, acq_datetime="2026-11-21 13:30 UTC"), 35.0),
+        (api.FirmsHotspot(43.7534, 4.20, "noaa21", frp=4.0, acq_datetime="2026-11-21 13:30 UTC"), 35.3),
+    ]
+    check("two small burns 5 km apart are both field fires", hidden_of(far) == (2, 2), f"{hidden_of(far)}")
+
+    # A date without a time of day is not a daytime detection.
+    check("a bare date is unknown, not midnight", api.is_daytime("2026-11-21", 135.0) is None)
+    feature = {
+        "geometry": {"coordinates": [135.0, -30.0]},
+        "properties": {"acq_date": "2026-11-21", "frp": 4.0, "confidence": "n"},
+    }
+    parsed = api.FirmsClient._parse_feature(feature, "noaa21")
+    check("a feature without acq_time gets no invented time", parsed is not None and "00:00" not in (parsed.acq_datetime or ""), f"{parsed and parsed.acq_datetime!r}")
+    check("and is therefore never daytime", api.is_daytime(parsed.acq_datetime, parsed.longitude) is None)
+    feature["properties"]["acq_time"] = "0"
+    parsed = api.FirmsClient._parse_feature(feature, "noaa21")
+    check("a real midnight pass keeps its time", parsed.acq_datetime == "2026-11-21 00:00 UTC", f"{parsed.acq_datetime!r}")
+    check("and midnight UTC at 135 E is day", api.is_daytime(parsed.acq_datetime, 135.0) is True)
+
+
 def test_hidden_fire_keeps_its_id() -> None:
     """A field fire that grows comes back as the fire it was, not as a new one."""
     print("field fires: hiding and coming back")
@@ -1879,6 +1944,7 @@ def main() -> int:
     test_persistent_sources()
     test_clustering()
     test_field_fire_rule()
+    test_field_fire_line_and_missing_time()
     test_hidden_fire_keeps_its_id()
     test_id_carry_over()
     test_parse_wind()

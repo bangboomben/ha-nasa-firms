@@ -306,6 +306,14 @@ under 15 MW, more than 10 km from the entry's centre. Decisions not to reopen:
   `max_frp` on the cluster). A cluster merges every satellite and both days of
   the window, so its plain `detections` would disqualify a burn merely for
   being seen twice. That translation was **not** replayed against the archive.
+  The count also reaches **past the cluster's edge** (`_pass_group_sizes`:
+  same satellite, within ten minutes, chained at 1.5 km). Clusters are cut at
+  1 km around their strongest pixel, so without that a fire line of eight or
+  twelve pixels fell apart into clusters of three and was hidden whole — the
+  review of the first build measured exactly this.
+- A feature without `acq_time` keeps its date only. It used to get
+  `00:00 UTC`, which is early afternoon in East Asia and would have read as a
+  daytime detection.
 - **Hidden fires stay in `_previous_clusters`.** Otherwise one that grows
   comes back under a new id, as a new entity.
 - **No verdict wording.** `on_cropland` is where the fire is. The dashboard
