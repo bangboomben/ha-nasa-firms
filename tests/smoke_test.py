@@ -1315,6 +1315,106 @@ class TimingOutOrbitSession:
         raise asyncio.TimeoutError()
 
 
+def _load_tool(name: str):
+    """Import a script from tools/ without it being a package."""
+    path = Path(__file__).resolve().parent.parent / "tools" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"tool_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _grid_file(tmp: str, cells: list[tuple[int, int]]) -> Path:
+    """A one-tile grid, 42..45 N and 3..6 E, with the given (row, col) set."""
+    tool = _load_tool("build_cropland_grid")
+    bitmap = bytearray(2813)
+    for row, col in cells:
+        bit = row * 150 + col
+        bitmap[bit // 8] |= 0x80 >> (bit % 8)
+    path = Path(tmp) / "cropland.bin"
+    path.write_bytes(tool.pack_grid({(42, 3): bytes(bitmap)}))
+    return path
+
+
+def test_cropland_grid() -> None:
+    """The lookup finds the right cell, and never raises for a place off the map."""
+    print("cropland grid: lookup")
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # Row 0 is the northernmost 0.02 degree strip of the tile.
+        grid = api.CroplandGrid(_grid_file(tmp, [(0, 0), (149, 149), (65, 60)]))
+        check("an unloaded grid answers None", grid.is_cropland(43.70, 4.20) is None)
+        grid.load()
+        check("a loaded grid says so", grid.loaded)
+        check("north-west corner cell", grid.is_cropland(44.99, 3.01) is True)
+        check("south-east corner cell", grid.is_cropland(42.01, 5.99) is True)
+        check("cell at 43.69 N 4.21 E", grid.is_cropland(43.69, 4.21) is True)
+        check("its neighbour is not cropland", grid.is_cropland(43.69, 4.23) is False)
+        check("the row below is not cropland", grid.is_cropland(43.67, 4.21) is False)
+        check("a tile that is not in the file", grid.is_cropland(40.54, 23.01) is False)
+        check("the date line does not raise", grid.is_cropland(10.0, 180.0) is False)
+        check("west of the date line does not raise", grid.is_cropland(10.0, -180.0) is False)
+        check("the pole does not raise", grid.is_cropland(90.0, 0.0) is False)
+        check("the south pole does not raise", grid.is_cropland(-90.0, 0.0) is False)
+        check("the tile's north edge belongs to the tile above", grid.is_cropland(45.0, 3.01) is False)
+
+    shipped = api.CroplandGrid()
+    try:
+        shipped.load()
+    except api.CroplandDataError:
+        print("  --   shipped grid not present, ground checks skipped")
+        return
+    check("Camargue rice fields are cropland", shipped.is_cropland(43.60, 4.45) is True)
+    check("Cevennes forest is not", shipped.is_cropland(44.15, 3.60) is False)
+    check("open sea is not", shipped.is_cropland(43.00, 4.50) is False)
+
+
+def test_cropland_grid_failures() -> None:
+    """A broken grid costs the cropland answer and nothing else."""
+    print("cropland grid: failure modes")
+    import tempfile
+
+    missing = api.CroplandGrid(Path(__file__).parent / "no-such-file.bin")
+    try:
+        missing.load()
+        check("a missing grid raises CroplandDataError", False, "no exception")
+    except api.CroplandDataError as err:
+        check("a missing grid raises CroplandDataError", True)
+        check("the error names the file", "no-such-file" in str(err), f"got {err!r}")
+    try:
+        missing.load()
+        check("a second load stays silent", True)
+    except api.CroplandDataError:
+        check("a second load stays silent", False, "raised again")
+    check("a failed grid reports itself unloaded", not missing.loaded)
+    check("a failed grid answers None", missing.is_cropland(43.7, 4.2) is None)
+    check("CroplandDataError is not a FirmsError", not issubclass(api.CroplandDataError, api.FirmsError))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        good = _grid_file(tmp, [(0, 0)]).read_bytes()
+        broken = {
+            "wrong magic": b"XXXXXX" + good[6:],
+            "cut inside the header": good[:10],
+            "cut inside the index": good[:20],
+            "cut inside a tile": good[:40],
+            "a tile that is not zlib": good[:-20] + b"\x00" * 20,
+            "an empty file": b"",
+        }
+        for name, data in broken.items():
+            path = Path(tmp) / "broken.bin"
+            path.write_bytes(data)
+            grid = api.CroplandGrid(path)
+            try:
+                grid.load()
+                check(f"{name} raises CroplandDataError", False, "no exception")
+            except api.CroplandDataError:
+                check(f"{name} raises CroplandDataError", True)
+            except Exception as err:  # noqa: BLE001 - the point of the test
+                check(f"{name} raises CroplandDataError", False, f"{type(err).__name__}")
+            check(f"{name}: the lookup answers None", grid.is_cropland(44.99, 3.01) is None)
+
+
 def test_orbit_parsing_and_drift() -> None:
     """OMM parsing and short-horizon drift against a recorded SGP4 vector."""
     print("satellite orbits: parsing and drift")
@@ -1748,6 +1848,8 @@ def main() -> int:
     test_place_index()
     test_place_index_concurrent_load()
     test_place_index_failures()
+    test_cropland_grid()
+    test_cropland_grid_failures()
     test_orbit_parsing_and_drift()
     test_orbit_cooldown_rules()
     test_orbit_element_age_limit()

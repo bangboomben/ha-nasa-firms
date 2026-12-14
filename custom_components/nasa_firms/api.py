@@ -12,6 +12,7 @@ import csv
 import gzip
 import json
 import math
+import struct
 import threading
 import zlib
 from array import array
@@ -2081,3 +2082,134 @@ class PlaceIndex:
             country=self._country_table[self._country_of[index]],
             distance_km=round(distance_km, 1),
         )
+
+
+# --- Cropland ----------------------------------------------------------------
+
+# A world grid of 0.02 degree cells, one bit each: set where at least half of
+# the cell is cropland in ESA WorldCover 2021. Built by
+# tools/build_cropland_grid.py, which also documents the file format.
+CROPLAND_FILE = Path(__file__).with_name("cropland.bin")
+CROPLAND_MAGIC = b"NFCL1\n"
+CROPLAND_TILE_CACHE = 16
+
+
+class CroplandDataError(Exception):
+    """The bundled cropland grid is missing or unreadable.
+
+    Deliberately not a FirmsError: it must never be mistaken for a failed
+    fetch. A broken grid costs the cropland answer and nothing else.
+    """
+
+
+class CroplandGrid:
+    """Is this spot cropland? Answered from the bundled grid, offline.
+
+    One grid serves every config entry and stays for the lifetime of the
+    process, like PlaceIndex. `load()` reads the file and blocks; call it from
+    an executor. `is_cropland()` is cheap after that: it unpacks one 2.8 kB
+    tile the first time a region is asked about and keeps the last few.
+    """
+
+    def __init__(self, path: Path | str | None = None) -> None:
+        self._path = Path(path) if path is not None else CROPLAND_FILE
+        self._cells_per_degree = 0
+        self._tile_degrees = 0
+        # South-west corner -> the tile's compressed bitmap.
+        self._tiles: dict[tuple[int, int], bytes] = {}
+        self._decoded: OrderedDict[tuple[int, int], bytes] = OrderedDict()
+        self._loaded = False
+        # Latched so an unreadable file is reported once, not every cycle.
+        self._failed = False
+        # Entries set up concurrently, each from its own executor thread.
+        self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        return len(self._tiles)
+
+    @property
+    def loaded(self) -> bool:
+        """Whether the grid is in memory. For diagnostics."""
+        return self._loaded
+
+    def load(self) -> None:
+        """Read the grid into memory. Idempotent, blocking.
+
+        Raises CroplandDataError once if the file is unusable, then stays
+        silent. Every tile is unpacked once here and thrown away again: an
+        interrupted download is the realistic corruption, and it should
+        surface now, as one warning, rather than as a wrong "not cropland"
+        for whichever region happens to sit in the damaged part.
+        """
+        with self._lock:
+            if self._loaded or self._failed:
+                return
+            try:
+                self._read()
+            except (OSError, ValueError, struct.error, zlib.error) as err:
+                self._failed = True
+                self._tiles = {}
+                raise CroplandDataError(
+                    f"cropland grid unreadable ({self._path.name}): {err}"
+                ) from err
+            self._loaded = True
+
+    def _read(self) -> None:
+        data = self._path.read_bytes()
+        head = len(CROPLAND_MAGIC)
+        if data[:head] != CROPLAND_MAGIC:
+            raise ValueError("not a cropland grid")
+        cells, degrees, count = struct.unpack_from("<HHI", data, head)
+        if not cells or not degrees:
+            raise ValueError("empty grid geometry")
+        side = cells * degrees
+        expected = (side * side + 7) // 8
+        tiles: dict[tuple[int, int], bytes] = {}
+        position = head + 8
+        for _ in range(count):
+            lat, lon, offset, length = struct.unpack_from("<hhII", data, position)
+            position += 12
+            blob = data[offset : offset + length]
+            if len(blob) != length or len(zlib.decompress(blob)) != expected:
+                raise ValueError(f"tile {lat}/{lon} is damaged")
+            tiles[(lat, lon)] = blob
+        self._cells_per_degree = cells
+        self._tile_degrees = degrees
+        self._tiles = tiles
+
+    def is_cropland(self, latitude: float, longitude: float) -> bool | None:
+        """True on cropland, False elsewhere, None while the grid is unavailable.
+
+        A place the grid has no tile for - open sea, the poles, a region
+        without any cropland - is plainly False.
+        """
+        if not self._loaded:
+            return None
+        degrees = self._tile_degrees
+        # 180 E and 180 W are the same meridian; fold it onto the western one.
+        longitude = (longitude + 180.0) % 360.0 - 180.0
+        corner = (
+            int(math.floor(latitude / degrees)) * degrees,
+            int(math.floor(longitude / degrees)) * degrees,
+        )
+        if corner not in self._tiles:
+            return False
+        side = self._cells_per_degree * degrees
+        # Rows run north to south, so they count down from the tile's top edge.
+        row = min(int((corner[0] + degrees - latitude) * self._cells_per_degree), side - 1)
+        col = min(int((longitude - corner[1]) * self._cells_per_degree), side - 1)
+        bit = row * side + col
+        bitmap = self._tile(corner)
+        return bool(bitmap[bit // 8] & (0x80 >> (bit % 8)))
+
+    def _tile(self, corner: tuple[int, int]) -> bytes:
+        with self._lock:
+            bitmap = self._decoded.get(corner)
+            if bitmap is None:
+                bitmap = zlib.decompress(self._tiles[corner])
+                self._decoded[corner] = bitmap
+                if len(self._decoded) > CROPLAND_TILE_CACHE:
+                    self._decoded.popitem(last=False)
+            else:
+                self._decoded.move_to_end(corner)
+            return bitmap
