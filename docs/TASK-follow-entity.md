@@ -1,7 +1,7 @@
 # Design: let an entry follow a person or device
 
-Requested in issue #9. Status: design approved in principle (variant 1), not
-yet built.
+Requested in issue #9. Status: built as designed below; the live test on the
+maintainer's instance is still to come.
 
 ## Intent
 
@@ -75,7 +75,7 @@ has any).
 **What NASA sees.** For a followed entry only, the request box is built around
 the centre snapped to a 0.1° grid and padded by half a cell on every side, so
 the full radius around the exact position is always inside it. (The
-longitude half-width has to be taken at the box's poleward edge, not at the
+longitude half-width has to be taken at the cell's poleward edge, not at the
 snapped centre, or the guarantee fails by a sliver at high latitude.) Distance,
 bearing and the radius filter use the exact position, locally.
 
@@ -114,8 +114,9 @@ when a followed entity yields no position; one info line when it recovers.
 - `api.py` (no Home Assistant imports, covered by `tests/smoke_test.py`):
   - `coarse_bbox_around(lat, lon, radius_km, grid_deg=0.1)`
   - `SearchCentre`: holds the configured point, the current centre, the
-    region and `position_source`; `update(position | None)` applies the rules
-    above and reports whether anything changed. Takes raw attribute values and
+    region and `position_source`; `update(latitude, longitude)` applies the
+    rules above and reports whether a position was adopted; `accepts()` asks
+    the same question without changing anything. Takes raw attribute values and
     does its own validation, so a bad value cannot take a cycle down.
   - `FirmsClient.set_region(region)`
 - `coordinator.py`: owns a `SearchCentre`, calls it at the top of
