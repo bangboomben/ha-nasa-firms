@@ -159,6 +159,8 @@ SENSORS: tuple[FirmsSensorDescription, ...] = (
             # own targets, so the number it drops belongs where someone will
             # trip over it, not only in a diagnostics download.
             "auto_ignored_detections": c.data.auto_ignored_detections,
+            # Fires, not detections: the field-fire switch hides a fire whole.
+            "hidden_field_fires": c.data.hidden_field_fires,
         },
     ),
     FirmsSensorDescription(

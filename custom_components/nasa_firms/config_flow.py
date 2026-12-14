@@ -49,6 +49,7 @@ from .api import (
 )
 from .const import (
     CONF_AUTO_IGNORE,
+    CONF_HIDE_FIELD_FIRES,
     CONF_IGNORE_ZONES,
     CONF_MAP_KEY,
     CONF_MIN_CONFIDENCE,
@@ -58,6 +59,7 @@ from .const import (
     CONF_WIND_FIRES,
     CONF_WINDOW,
     DEFAULT_AUTO_IGNORE,
+    DEFAULT_HIDE_FIELD_FIRES,
     DEFAULT_MIN_CONFIDENCE,
     DEFAULT_MIN_FRP,
     DEFAULT_RADIUS_M,
@@ -106,6 +108,15 @@ WIND_SCHEMA = {
 # turning on, the user has been in the options at least once anyway.
 AUTO_IGNORE_SCHEMA = {
     vol.Required(CONF_AUTO_IGNORE, default=DEFAULT_AUTO_IGNORE): BooleanSelector(),
+}
+
+# Options flow only as well. One switch and nothing to tune: the thresholds
+# behind it are fixed (api.FIELD_FIRE_*), because they are the ones that were
+# checked against real burns and a slider would offer numbers nobody tested.
+FIELD_FIRE_SCHEMA = {
+    vol.Required(
+        CONF_HIDE_FIELD_FIRES, default=DEFAULT_HIDE_FIELD_FIRES
+    ): BooleanSelector(),
 }
 
 # Shared between initial setup and the options flow.
@@ -311,7 +322,14 @@ class NasaFirmsOptionsFlow(OptionsFlow):
             return self.async_create_entry(data={**self.options, **user_input})
         current = {**self.config_entry.data, **self.options}
         schema = self.add_suggested_values_to_schema(
-            vol.Schema({**FILTER_SCHEMA, **WIND_SCHEMA, **AUTO_IGNORE_SCHEMA}),
+            vol.Schema(
+                {
+                    **FILTER_SCHEMA,
+                    **WIND_SCHEMA,
+                    **AUTO_IGNORE_SCHEMA,
+                    **FIELD_FIRE_SCHEMA,
+                }
+            ),
             {
                 key: current[key]
                 for key in (
@@ -321,6 +339,7 @@ class NasaFirmsOptionsFlow(OptionsFlow):
                     CONF_MIN_FRP,
                     CONF_WIND_FIRES,
                     CONF_AUTO_IGNORE,
+                    CONF_HIDE_FIELD_FIRES,
                 )
                 if key in current
             },

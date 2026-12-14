@@ -557,6 +557,24 @@ def is_field_fire(cluster: FirmsCluster, on_cropland: bool) -> bool:
     )
 
 
+def split_field_fires(
+    clusters: list[FirmsCluster], on_cropland: dict[str, bool]
+) -> tuple[list[FirmsCluster], list[FirmsCluster]]:
+    """Sort fires into (shown, hidden as field fires), keeping their order.
+
+    `on_cropland` maps cluster ids to the grid's answer. A fire missing from
+    it - the grid could not be read - is shown.
+    """
+    shown: list[FirmsCluster] = []
+    hidden: list[FirmsCluster] = []
+    for cluster in clusters:
+        if is_field_fire(cluster, on_cropland.get(cluster.id, False)):
+            hidden.append(cluster)
+        else:
+            shown.append(cluster)
+    return shown, hidden
+
+
 def cluster_hotspots(
     hotspots_with_distance: list[tuple[FirmsHotspot, float]],
     cluster_radius_km: float = 1.0,

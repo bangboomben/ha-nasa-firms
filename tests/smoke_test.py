@@ -447,6 +447,42 @@ def test_field_fire_rule() -> None:
     check("closer than 10 km is never a field fire", not api.is_field_fire(close, True))
 
 
+def test_hidden_fire_keeps_its_id() -> None:
+    """A field fire that grows comes back as the fire it was, not as a new one."""
+    print("field fires: hiding and coming back")
+    origin = (43.60, 3.90)
+
+    def at(lat, lon, frp, when, dist=31.0):
+        return (api.FirmsHotspot(lat, lon, "noaa21", frp=frp, acq_datetime=when), dist)
+
+    day1 = api.cluster_hotspots(
+        [
+            at(43.700, 4.200, 4.0, "2026-11-21 13:30 UTC"),
+            at(43.900, 4.600, 4.0, "2026-11-21 13:30 UTC", 65.0),
+        ],
+        1.0,
+        origin,
+    )
+    field, forest = day1
+    visible, hidden = api.split_field_fires(day1, {field.id: True, forest.id: False})
+    check("the fire on cropland is hidden", [c.id for c in hidden] == [field.id])
+    check("the other one stays", [c.id for c in visible] == [forest.id])
+    visible, hidden = api.split_field_fires(day1, {})
+    check("without a grid answer nothing is hidden", len(visible) == 2 and not hidden)
+    visible, hidden = api.split_field_fires([], {})
+    check("no fires, nothing to split", visible == [] and hidden == [])
+
+    # The coordinator hands ALL of yesterday's clusters to the next cycle,
+    # hidden ones included. That is what this pins: were the hidden fire left
+    # out, it would come back under a fresh id and as a brand-new entity.
+    day2 = api.cluster_hotspots(
+        [at(43.702, 4.203, 60.0, "2026-11-22 01:30 UTC", 31.2)], 1.0, origin, day1
+    )
+    visible, hidden = api.split_field_fires(day2, {day2[0].id: True})
+    check("grown and burning at night it is visible", len(visible) == 1 and not hidden)
+    check("and it kept its id", day2[0].id == field.id, f"{day2[0].id} vs {field.id}")
+
+
 def test_id_carry_over() -> None:
     """A fire keeps its id while its centroid drifts."""
     print("id carry-over")
@@ -1843,6 +1879,7 @@ def main() -> int:
     test_persistent_sources()
     test_clustering()
     test_field_fire_rule()
+    test_hidden_fire_keeps_its_id()
     test_id_carry_over()
     test_parse_wind()
     test_place_index()

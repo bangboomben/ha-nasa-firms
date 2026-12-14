@@ -13,7 +13,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import cardinal, intensity_for_frp, smoke_offset
-from .const import ATTRIBUTION, ATTRIBUTION_PLACES, GEO_SOURCE
+from .const import ATTRIBUTION, ATTRIBUTION_CROPLAND, ATTRIBUTION_PLACES, GEO_SOURCE
 from .coordinator import FirmsCoordinator, NasaFirmsConfigEntry
 
 
@@ -146,10 +146,13 @@ class FirmsFireEntity(CoordinatorEntity[FirmsCoordinator], GeolocationEvent):
 
     @property
     def attribution(self) -> str:
-        """Credit GeoNames as well, but only while a place name is showing."""
+        """Credit GeoNames and ESA as well, each only while its data is showing."""
+        credits = [ATTRIBUTION]
         if self.cluster_id in self.coordinator.data.places:
-            return f"{ATTRIBUTION}. {ATTRIBUTION_PLACES}"
-        return ATTRIBUTION
+            credits.append(ATTRIBUTION_PLACES)
+        if self.cluster_id in self.coordinator.data.on_cropland:
+            credits.append(ATTRIBUTION_CROPLAND)
+        return ". ".join(credits)
 
     async def async_added_to_hass(self) -> None:
         """Publish our entity_id so the aggregate sensors can point at us."""
@@ -215,6 +218,14 @@ class FirmsFireEntity(CoordinatorEntity[FirmsCoordinator], GeolocationEvent):
                     "place_distance_km": place.distance_km,
                 }
             )
+        # Whether the fire lies on cropland, from a land-cover grid bundled
+        # with the integration. A fact about the ground, not about the fire:
+        # it does not say "harmless", and a wildfire can start in a field.
+        # "Cropland" is annual crops - olive groves, orchards and vineyards
+        # read False. Absent, not None, when the grid could not be read.
+        on_cropland = self.coordinator.data.on_cropland.get(self.cluster_id)
+        if on_cropland is not None:
+            self._attr_extra_state_attributes["on_cropland"] = on_cropland
         # Wind at this fire's own coordinates, for the N nearest fires only.
         # Absent — not None — beyond that budget or when the lookup failed, so
         # a template can tell "no wind data" from "attribute exists, no value"

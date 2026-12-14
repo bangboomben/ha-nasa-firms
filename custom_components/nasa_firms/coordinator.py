@@ -17,6 +17,8 @@ from .api import (
     CONFIDENCE_RANK,
     WINDOW_24H,
     CelesTrakClient,
+    CroplandDataError,
+    CroplandGrid,
     FirmsClient,
     FirmsCluster,
     FirmsRefusedError,
@@ -36,11 +38,13 @@ from .api import (
     cluster_hotspots,
     haversine_km,
     in_ignored_zone,
+    split_field_fires,
     supported_satellites,
 )
 from .const import (
     CLUSTER_RADIUS_KM,
     CONF_AUTO_IGNORE,
+    CONF_HIDE_FIELD_FIRES,
     CONF_IGNORE_ZONES,
     CONF_MIN_CONFIDENCE,
     CONF_MIN_FRP,
@@ -48,6 +52,7 @@ from .const import (
     CONF_WIND_FIRES,
     CONF_WINDOW,
     DEFAULT_AUTO_IGNORE,
+    DEFAULT_HIDE_FIELD_FIRES,
     DEFAULT_MIN_CONFIDENCE,
     DEFAULT_MIN_FRP,
     DEFAULT_RADIUS_M,
@@ -89,6 +94,13 @@ class FirmsData:
     # for the same reason those are counted at all: this one decides on its
     # own, so it has to be even easier to see doing it.
     auto_ignored_detections: int = 0
+    # Fires (not detections: the rule looks at a whole fire) hidden as field
+    # burns. Zero while the option is off. Counted for the same reason as the
+    # two above, and it is the only trace a hidden fire leaves.
+    hidden_field_fires: int = 0
+    # Whether each fire lies on cropland, keyed by cluster id. Known for every
+    # fire whatever the option says; empty means the grid could not be read.
+    on_cropland: dict[str, bool] = field(default_factory=dict)
     # Wind at each fire's own coordinates, keyed by cluster id, for the N
     # nearest fires only. A fire ranked beyond that budget is simply absent —
     # not None — and so is any fire whose lookup failed.
@@ -145,6 +157,7 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         places: PlaceIndex,
         orbits: CelesTrakClient,
         refusals: KeyRefusals,
+        cropland: CroplandGrid,
     ) -> None:
         super().__init__(
             hass,
@@ -157,6 +170,10 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         self.weather = weather
         # Shared across entries — see const.DATA_PLACES.
         self.places = places
+        # Shared across entries as well - see const.DATA_CROPLAND.
+        self.cropland = cropland
+        # Never clears, for the reason given at _places_failing below.
+        self._cropland_failing = False
         self.orbits = orbits
         # Shared and handed in rather than owned: a setup that fails is
         # retried with a fresh coordinator, and the clock must not restart.
@@ -197,6 +214,9 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
             int(cfg.get(CONF_WIND_FIRES, DEFAULT_WIND_FIRES)), MAX_WIND_FIRES
         )
         self.auto_ignore: bool = cfg.get(CONF_AUTO_IGNORE, DEFAULT_AUTO_IGNORE)
+        self.hide_field_fires: bool = cfg.get(
+            CONF_HIDE_FIELD_FIRES, DEFAULT_HIDE_FIELD_FIRES
+        )
         # The per-cell history behind the automatic ignores. Recorded on every
         # cycle whatever `auto_ignore` says, and only *consulted* when it is
         # on: a source needs 60 days to be recognised, so building the history
@@ -324,17 +344,26 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         data.raw_detections = len(within)
         data.ignored_detections = ignored
         data.auto_ignored_detections = auto_ignored
-        data.clusters = cluster_hotspots(
+        clusters = cluster_hotspots(
             within,
             CLUSTER_RADIUS_KM,
             (self.latitude, self.longitude),
             self._previous_clusters,
         )
-        data.clusters_by_id = {c.id: c for c in data.clusters}
         # Only reached when the fetch succeeded — a failed cycle raises above
         # and leaves the previous set intact, so a single outage does not
         # renumber every fire.
-        self._previous_clusters = data.clusters
+        #
+        # Everything is remembered, including what the field-fire filter is
+        # about to hide: a hidden fire that grows has to come back under the
+        # id it had, not as a new entity.
+        self._previous_clusters = clusters
+        data.on_cropland = await self._async_cropland(clusters)
+        data.clusters = clusters
+        if self.hide_field_fires:
+            data.clusters, hidden = split_field_fires(clusters, data.on_cropland)
+            data.hidden_field_fires = len(hidden)
+        data.clusters_by_id = {c.id: c for c in data.clusters}
         if data.clusters:
             data.places = await self._async_places(data.clusters)
             data.wind = await self._async_wind(data.clusters)
@@ -486,6 +515,44 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
                 "cap": str(FETCH_COUNT),
             },
         )
+
+    async def _async_cropland(self, clusters: list[FirmsCluster]) -> dict[str, bool]:
+        """Whether each fire lies on cropland, off the event loop.
+
+        Never raises. A missing or corrupt grid costs the `on_cropland`
+        attribute and switches the field-fire filter off in effect - with no
+        answer nothing is hidden - and leaves the fire data untouched.
+        """
+        if not clusters:
+            return {}
+        try:
+            return await self.hass.async_add_executor_job(
+                self._lookup_cropland, clusters
+            )
+        except CroplandDataError as err:
+            if not self._cropland_failing:
+                self._cropland_failing = True
+                _LOGGER.warning(
+                    "Cropland grid unavailable, continuing without it"
+                    " (no field fires are hidden): %s",
+                    err,
+                )
+            return {}
+
+    def _lookup_cropland(self, clusters: list[FirmsCluster]) -> dict[str, bool]:
+        """Blocking half of _async_cropland. Runs in an executor thread."""
+        self.cropland.load()
+        found: dict[str, bool] = {}
+        for cluster in clusters:
+            answer = self.cropland.is_cropland(cluster.latitude, cluster.longitude)
+            if answer is not None:
+                found[cluster.id] = answer
+        return found
+
+    @property
+    def cropland_failing(self) -> bool:
+        """Whether the cropland grid could not be read. For diagnostics."""
+        return self._cropland_failing
 
     async def _async_places(
         self, clusters: list[FirmsCluster]
