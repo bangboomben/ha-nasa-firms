@@ -46,6 +46,11 @@ FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "metno_compact.json")
 # The fixture was recorded at 12:59Z on 2026-07-27; its steps run 12:00-16:00Z.
 RECORDED_AT = datetime(2026, 7, 27, 12, 59, tzinfo=timezone.utc)
 ORBIT_FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "orbit_omm.json").read_text())
+# Two published element sets for Terra, five days apart, either side of a real
+# orbit change: the first cannot know about it, the second does.
+TERRA_MANEUVER = json.loads(
+    (Path(__file__).parent / "fixtures" / "orbit_terra_maneuver.json").read_text()
+)
 
 UTC = timezone.utc
 FAILURES: list[str] = []
@@ -1033,6 +1038,19 @@ class OrbitSession:
         return nxt
 
 
+class SlowOrbitResponse(OrbitResponse):
+    """Answers after `turns` of the event loop, so requests can overlap."""
+
+    def __init__(self, turns: int, status: int, payload: object) -> None:
+        super().__init__(status, payload)
+        self.turns = turns
+
+    async def __aenter__(self):
+        for _ in range(self.turns):
+            await asyncio.sleep(0)
+        return self
+
+
 class TimingOutOrbitSession:
     """A session whose every request times out, as aiohttp would raise it."""
 
@@ -1072,6 +1090,24 @@ def test_orbit_parsing_and_drift() -> None:
     reference = (-6088.92, -936.13, -2866.44)
     drift_km = sum((a - b) ** 2 for a, b in zip(got, reference)) ** 0.5
     check("4 h propagation drift stays under 15 km", drift_km < 15.0, f"got {drift_km:.1f} km")
+
+
+def test_orbit_element_age_limit() -> None:
+    """The age limit, held against the worst real case on record.
+
+    Raising ORBIT_ELEMENT_MAX_AGE far enough to matter fails here, which is the
+    point: the number is a measurement, not a preference.
+    """
+    print("satellite orbits: age limit")
+    terra = api.ORBIT_SATELLITES["modis"][0]
+    before = api._parse_omm_json(TERRA_MANEUVER["before"])
+    after = api._parse_omm_json(TERRA_MANEUVER["after"])
+    now = before.epoch + api.ORBIT_ELEMENT_MAX_AGE
+    _, stale = api._predict_spacecraft(terra, before, 43.6, 3.9, now)
+    _, truth = api._predict_spacecraft(terra, after, 43.6, 3.9, now)
+    off = abs((stale.closest - truth.closest).total_seconds())
+    check("elements at the age limit still find the pass", off < 180, f"off by {off:.0f} s")
+    check("the case is a real slip, not a trivial one", off > 60, f"off by {off:.0f} s")
 
 
 def test_configured_spacecraft() -> None:
@@ -1173,8 +1209,24 @@ async def test_orbit_timeout_message() -> None:
             str(api.ORBIT_TIMEOUT) in message,
             repr(message),
         )
-    # A timeout is not an HTTP refusal, so it must not arm the cooldown at all.
-    check("a timeout does not block the client", client._http_blocked_until is None)
+    # Not an HTTP refusal, but still a failed request, and CelesTrak's rule
+    # covers those too. It used to arm nothing, so a server that hung instead of
+    # answering was asked again every 15 minutes for as long as it hung -- and
+    # each attempt held the fire data back for the whole timeout.
+    try:
+        await client._elements(sat)
+        check("a held timeout still raises", False, "no exception")
+    except api.OrbitHTTPError:
+        check("a held timeout still raises", False, "got OrbitHTTPError")
+    except api.OrbitError as err:
+        check("a held timeout still raises", "timed out" in str(err), repr(str(err)))
+    check("a timeout is not retried during the cooldown", len(client._session.calls) == 1)
+    held = (client._blocked_until or datetime.now(UTC)) - datetime.now(UTC)
+    check(
+        "a timeout holds for about an hour",
+        timedelta(minutes=55) < held <= api.ORBIT_BUSY_COOLDOWN,
+        f"got {held}",
+    )
 
 
 async def test_orbit_client_policy() -> None:
@@ -1216,7 +1268,7 @@ async def test_orbit_client_policy() -> None:
     # A busy server is a passing condition: an hour, not a day. This is what
     # kept the observation times missing all day on the live instance after
     # CelesTrak was answering 200 again within the half hour.
-    held = blocked._http_blocked_until - datetime.now(UTC)
+    held = blocked._blocked_until - datetime.now(UTC)
     check(
         "503 holds for about an hour, not a day",
         timedelta(minutes=55) < held <= api.ORBIT_BUSY_COOLDOWN,
@@ -1224,7 +1276,7 @@ async def test_orbit_client_policy() -> None:
     )
 
     # Simulate that cooldown elapsing without sleeping.
-    blocked._http_blocked_until = datetime.now(UTC) - timedelta(seconds=1)
+    blocked._blocked_until = datetime.now(UTC) - timedelta(seconds=1)
     await blocked._elements(sat)
     check("a fresh attempt is allowed once the cooldown lapses", len(blocked_session.calls) == 2)
 
@@ -1236,7 +1288,7 @@ async def test_orbit_client_policy() -> None:
         check("403 raises OrbitHTTPError", False, "no exception")
     except api.OrbitHTTPError as err:
         check("403 raises OrbitHTTPError", err.status == 403)
-    held_403 = refused._http_blocked_until - datetime.now(UTC)
+    held_403 = refused._blocked_until - datetime.now(UTC)
     check(
         "403 still holds for a full day",
         timedelta(hours=23, minutes=55) < held_403 <= api.ORBIT_HTTP_COOLDOWN,
@@ -1252,12 +1304,177 @@ async def test_orbit_client_policy() -> None:
         await asked._elements(sat)
     except api.OrbitHTTPError:
         pass
-    held_asked = asked._http_blocked_until - datetime.now(UTC)
+    held_asked = asked._blocked_until - datetime.now(UTC)
     check(
         "Retry-After from the response is honoured",
         timedelta(hours=2, minutes=55) < held_asked <= timedelta(hours=3),
         f"got {held_asked}",
     )
+
+
+def orbit_record(age: timedelta, **changes) -> dict:
+    """The recorded element set, re-dated so its epoch lies `age` in the past."""
+    epoch = (datetime.now(UTC) - age).replace(tzinfo=None)
+    return {**ORBIT_FIXTURE, "EPOCH": epoch.isoformat(), **changes}
+
+
+def age_orbit_cache(client, by: timedelta = timedelta(hours=3)) -> None:
+    """Make every cached set look downloaded `by` ago, epochs untouched."""
+    for norad, (_, elements) in list(client._element_cache.items()):
+        client._element_cache[norad] = (datetime.now(UTC) - by, elements)
+
+
+async def orbit_client_holding(age: timedelta, *later, sources=("noaa20",)):
+    """A client with expired downloads of `age`-old elements, then `later`."""
+    record = [orbit_record(age)]
+    session = OrbitSession(*(OrbitResponse(200, record) for _ in sources), *later)
+    client = api.CelesTrakClient(session)
+    for source in sources:
+        await client._elements(api.ORBIT_SATELLITES[source][0])
+    age_orbit_cache(client)
+    session.calls.clear()
+    return client, session
+
+
+async def test_orbit_outage_keeps_predicting() -> None:
+    """A failed refresh falls back to the elements already in hand.
+
+    The live instance lost its observation times 13 times in 30 days, mostly an
+    hour at a go, while holding elements two hours old that were good for days.
+    """
+    print("satellite orbits: outages")
+    sat = api.ORBIT_SATELLITES["noaa20"][0]
+    other = api.ORBIT_SATELLITES["noaa21"][0]
+    limit = api.ORBIT_ELEMENT_MAX_AGE
+    hour = timedelta(hours=1)
+
+    for label, failure in (
+        ("503", OrbitResponse(503, "busy")),
+        ("403", OrbitResponse(403, "denied")),
+        ("timeout", asyncio.TimeoutError()),
+        ("connection error", _ClientError("connection reset")),
+        ("unusable body", OrbitResponse(200, "No GP data found")),
+    ):
+        client, session = await orbit_client_holding(6 * hour, failure)
+        held = client._element_cache[sat.norad_id][1]
+        try:
+            got = await client._elements(sat)
+            check(f"{label}: the held elements are used", got is held)
+        except api.OrbitError as err:
+            check(f"{label}: the held elements are used", False, f"raised {err!r}")
+        check(f"{label}: one attempt was made", len(session.calls) == 1)
+        check(f"{label}: the cause is on record", bool(client.status()["last_failure"]))
+
+    # The whole point: the sensor keeps its value, and costs no extra request.
+    sources = ["noaa20", "noaa21", "snpp"]
+    client, session = await orbit_client_holding(
+        6 * hour, asyncio.TimeoutError(), sources=sources
+    )
+    try:
+        schedule = await client.schedule(43.6, 3.9, sources)
+        check("an outage still yields a next observation", schedule.next is not None)
+    except api.OrbitError as err:
+        check("an outage still yields a next observation", False, f"raised {err!r}")
+    check(
+        "one failure stops the other spacecraft from asking",
+        len(session.calls) == 1,
+        f"got {len(session.calls)} requests",
+    )
+
+    # A hold must not hide elements that never needed a refresh.
+    session = OrbitSession(
+        OrbitResponse(200, [orbit_record(hour)]), OrbitResponse(503, "busy")
+    )
+    client = api.CelesTrakClient(session)
+    fresh = await client._elements(sat)
+    try:
+        await client._elements(other)
+        check("a spacecraft never fetched still raises", False, "no exception")
+    except api.OrbitHTTPError as err:
+        check("a spacecraft never fetched still raises", err.status == 503)
+    try:
+        check("a hold leaves fresh elements usable", await client._elements(sat) is fresh)
+    except api.OrbitError as err:
+        check("a hold leaves fresh elements usable", False, f"raised {err!r}")
+
+    # Either side of the limit, which counts from the epoch: that is what the
+    # prediction drifts from, however recently the file was downloaded.
+    client, _ = await orbit_client_holding(limit - hour, OrbitResponse(503, "busy"))
+    try:
+        await client._elements(sat)
+        check("elements just inside the limit are used", True)
+    except api.OrbitError as err:
+        check("elements just inside the limit are used", False, f"raised {err!r}")
+    client, _ = await orbit_client_holding(limit + hour, OrbitResponse(503, "busy"))
+    try:
+        await client._elements(sat)
+        check("elements past the limit are refused", False, "no exception")
+    except api.OrbitHTTPError as err:
+        check("elements past the limit are refused", err.status == 503)
+
+    # And nothing stays stale once CelesTrak answers again.
+    client, session = await orbit_client_holding(
+        6 * hour, OrbitResponse(503, "busy"), OrbitResponse(200, [orbit_record(hour)])
+    )
+    stale = client._element_cache[sat.norad_id][1]
+    try:
+        await client._elements(sat)
+        client._blocked_until = datetime.now(UTC) - timedelta(seconds=1)
+        renewed = await client._elements(sat)
+        check("the next good answer replaces them", renewed.epoch > stale.epoch)
+        check("a good answer lifts the hold", client._blocked_until is None)
+    except api.OrbitError as err:
+        check("the next good answer replaces them", False, f"raised {err!r}")
+
+    # Two entries ask at the same moment and only one gets through, as seen on
+    # the live instance on 2026-12-11. The server is evidently up, so the other
+    # spacecraft must not wait out an hour -- worst right after a restart, when
+    # there are no older elements to fall back on.
+    good = [orbit_record(hour)]
+    session = OrbitSession(
+        SlowOrbitResponse(1, 503, "busy"),
+        SlowOrbitResponse(5, 200, good),
+        OrbitResponse(200, good),
+    )
+    client = api.CelesTrakClient(session)
+    await asyncio.gather(
+        client._elements(sat), client._elements(sat), return_exceptions=True
+    )
+    check("both requests were under way at once", len(session.calls) == 2)
+    try:
+        await client._elements(other)
+        check("a good answer beside a failed one lifts the hold", True)
+    except api.OrbitError as err:
+        check("a good answer beside a failed one lifts the hold", False, f"raised {err!r}")
+
+
+async def test_orbit_status() -> None:
+    """Diagnostics can tell a healthy client from one living off old elements."""
+    print("satellite orbits: status")
+    client = api.CelesTrakClient(OrbitSession())
+    check(
+        "an unused client reports nothing held",
+        client.status() == {"holding_off_until": None, "last_failure": None, "elements": {}},
+        repr(client.status()),
+    )
+    client, _ = await orbit_client_holding(
+        timedelta(hours=6), OrbitResponse(503, "busy"), OrbitResponse(200, [ORBIT_FIXTURE])
+    )
+    await client._elements(api.ORBIT_SATELLITES["noaa20"][0])
+    status = client.status()
+    held = client._element_cache[43013][1]
+    check("an outage names its cause", status["last_failure"] == "CelesTrak HTTP 503", repr(status))
+    check("and when it will ask again", status["holding_off_until"] == client._blocked_until)
+    check("elements are listed by satellite", list(status["elements"]) == ["noaa20"], repr(status))
+    check("with the epoch predictions start from", status["elements"]["noaa20"]["epoch"] == held.epoch)
+    check(
+        "and the last successful download",
+        datetime.now(UTC) - status["elements"]["noaa20"]["downloaded"] > timedelta(hours=2),
+    )
+    client._blocked_until = datetime.now(UTC) - timedelta(seconds=1)
+    check("a lapsed hold is not reported as one", client.status()["holding_off_until"] is None)
+    await client._elements(api.ORBIT_SATELLITES["noaa20"][0])
+    check("recovery clears the cause", client.status()["last_failure"] is None)
 
 
 def main() -> int:
@@ -1277,6 +1494,7 @@ def main() -> int:
     test_place_index_failures()
     test_orbit_parsing_and_drift()
     test_orbit_cooldown_rules()
+    test_orbit_element_age_limit()
     test_configured_spacecraft()
     asyncio.run(test_firms_client_failures())
     asyncio.run(test_firms_host_fallback())
@@ -1287,6 +1505,8 @@ def main() -> int:
     asyncio.run(test_client_failures())
     asyncio.run(test_orbit_client_policy())
     asyncio.run(test_orbit_timeout_message())
+    asyncio.run(test_orbit_outage_keeps_predicting())
+    asyncio.run(test_orbit_status())
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILED: {', '.join(FAILURES)}")

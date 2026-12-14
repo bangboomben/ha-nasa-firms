@@ -223,13 +223,22 @@ publishes orbital facts and interprets nothing.
 Orbital elements come from [CelesTrak](https://celestrak.org/), cached for at
 least two hours and shared by every entry; the prediction stays inside a
 24-hour window either side of now. The source is supplementary — if CelesTrak
-is unreachable, fire data updates exactly as before. A non-200 answer is never
-retried on the update cycle, because their usage policy asks clients to stop
-rather than hammer. How long it waits before a fresh attempt depends on what
-the answer meant: about an hour when their service was merely busy, a full day
-when the request was refused outright, and whatever a `Retry-After` header asks
-for in between. It says so in Repairs meanwhile — one notice for the whole
-integration, since the elements are shared by every entry.
+is unreachable, fire data updates exactly as before.
+
+**A short CelesTrak outage does not show.** The last elements stay in use until
+they are three days old. Measured against real element sets, that costs a few
+seconds for NOAA-20 and NOAA-21, which are held in a fixed orbit, and up to two
+and a half minutes for Terra just after it had changed its own. Only without
+usable elements — after a restart in the middle of an outage, or once it has
+lasted for days — does the sensor go to `unknown`.
+
+A failed request is never retried on the update cycle, because their usage
+policy asks clients to stop rather than hammer. How long it waits before a fresh
+attempt depends on what went wrong: about an hour when their service was merely
+busy or did not answer at all, a full day when the request was refused outright,
+and whatever a `Retry-After` header asks for in between. If CelesTrak refuses
+and there is nothing left to predict from, Repairs says so — one notice for the
+whole integration, since the elements are shared by every entry.
 
 ## Place names
 

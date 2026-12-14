@@ -100,13 +100,17 @@ async def async_get_config_entry_diagnostics(
                 data.nearest_wind.time if data.nearest_wind else None
             ),
         },
+        # failing False with a last_failure is the quiet case: CelesTrak is not
+        # answering and the observation times come from older elements. Nothing
+        # here depends on the location -- an epoch is public orbital data.
+        "orbits": {
+            "failing": coordinator.orbits_failing,
+            **coordinator.orbits.status(),
+        },
         # The place *names* are deliberately absent. "Montpellier" identifies
         # the monitored area as surely as the coordinates this file redacts,
         # and the questions a bug report raises — did the dataset load, did it
         # resolve anything — are answered by the shape alone.
-        "orbits": {
-            "failing": coordinator.orbits_failing,
-        },
         "places": {
             "dataset_loaded": coordinator.places.loaded,
             "dataset_size": len(coordinator.places),
