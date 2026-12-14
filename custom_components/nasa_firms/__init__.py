@@ -7,6 +7,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.config_validation import config_entry_only_config_schema
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_loaded_integration
@@ -148,6 +149,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: NasaFirmsConfigEntry) ->
     _async_repair_region(hass, entry)
     _async_retire_satellites(hass, entry)
     session = async_get_clientsession(hass)
+    # The region from setup is where the client starts. An entry that follows
+    # someone re-derives it every cycle; see FirmsCoordinator._async_follow.
     client = FirmsClient(session, entry.data[CONF_MAP_KEY], entry.data[CONF_REGION])
     weather = MetNoClient(
         session,
@@ -171,6 +174,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: NasaFirmsConfigEntry) ->
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    if coordinator.follow_entity:
+        # Not what moves the search centre -- that happens on the regular
+        # cycle. This only catches the first position after a start that ran
+        # ahead of the followed entity; see the method it calls.
+        entry.async_on_unload(
+            async_track_state_change_event(
+                hass,
+                [coordinator.follow_entity],
+                coordinator.async_followed_entity_changed,
+            )
+        )
+        # It may have turned up while the platforms were loading.
+        coordinator.async_followed_entity_changed()
     return True
 
 

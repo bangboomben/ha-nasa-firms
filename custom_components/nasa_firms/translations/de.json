@@ -40,7 +40,8 @@
         "description": "Eingerichtete Ignorierzonen: {zone_count}",
         "menu_options": {
           "filters": "Satelliten und Filter",
-          "zones": "Ignorierzonen"
+          "zones": "Ignorierzonen",
+          "follow": "Person oder Gerät folgen"
         }
       },
       "filters": {
@@ -56,6 +57,16 @@
         "data_description": {
           "wind_fires": "Für wie viele der nächstgelegenen Feuer pro Zyklus der Wind an ihren eigenen Koordinaten abgefragt wird. Jedes Feuer ist eine Anfrage an MET Norway pro Aktualisierung; Feuer jenseits dieser Zahl tragen keine Windattribute.",
           "auto_ignore": "Lernt, welche Stellen Monat für Monat strahlen — Fabriken, Fackeln, Brennöfen — und blendet deren übliche Detektionen aus. Eine Stelle muss über 60 Tage hinweg auftauchen, bevor sie zählt; die ersten zwei Monate passiert also nichts. Eine Detektion, die deutlich heller ist als das übliche Niveau dieser Stelle, wird immer angezeigt — ein echtes Feuer neben einer Fabrik kommt also durch."
+        }
+      },
+      "follow": {
+        "title": "Person oder Gerät folgen",
+        "description": "Dieser Eintrag sucht rund um den festen Punkt aus der Einrichtung. Wählst du hier eine Person oder ein Gerät, zieht der Suchkreis bei jeder Aktualisierung alle 15 Minuten dorthin um; Entfernung und Richtung gelten dann von dort.\n\nDafür geht die Position als Suchrahmen an NASA, auf etwa 10 km gerundet. Die genaue Position verlässt Home Assistant nicht.",
+        "data": {
+          "follow_entity": "Person oder Gerät"
+        },
+        "data_description": {
+          "follow_entity": "Leer lassen für den festen Standort. Meldet die Person oder das Gerät keine Position mehr, bleibt der Kreis an der letzten bekannten Stelle."
         }
       },
       "zones": {
@@ -83,7 +94,8 @@
       }
     },
     "error": {
-      "zone_radius_too_large": "Diese Zone ist zu groß. Eine Ignorierzone deckt eine bekannte Wärmequelle ab, keine Region — höchstens 20 km."
+      "zone_radius_too_large": "Diese Zone ist zu groß. Eine Ignorierzone deckt eine bekannte Wärmequelle ab, keine Region — höchstens 20 km.",
+      "no_position": "Diese Entität meldet gerade keine Koordinaten. Wähle eine Person oder einen Geräte-Tracker mit GPS-Position."
     }
   },
   "services": {
