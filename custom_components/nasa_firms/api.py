@@ -337,6 +337,13 @@ class SearchCentre:
         self.following = following
         self.source = POSITION_CONFIGURED
 
+    def accepts(self, latitude: Any, longitude: Any) -> bool:
+        """Whether `update()` would adopt these values. Changes nothing."""
+        if not self.following:
+            return False
+        position = self._usable(latitude, longitude)
+        return position is not None and region_for(*position) is not None
+
     def update(self, latitude: Any, longitude: Any) -> bool:
         """Adopt a reported position. True when it was usable and applied."""
         if not self.following:

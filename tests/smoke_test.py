@@ -227,6 +227,15 @@ def test_search_centre() -> None:
         )
         check(f"{label} reads as 'last_known'", centre.source == "last_known")
 
+    check(
+        "asking whether a position would be adopted changes nothing",
+        centre.accepts(43.60, 3.90) is True
+        and centre.accepts(72.0, -40.0) is False
+        and centre.accepts(None, None) is False
+        and centre.source == "last_known"
+        and near(centre.latitude, 48.86, 1e-9),
+    )
+    check("a fixed centre accepts nothing", fixed.accepts(48.85, 2.35) is False)
     check("a new fix recovers", centre.update(43.60, 3.90) and centre.source == "entity")
     # Marrakesh lies south of Europe's extent: only the African service has it.
     check("crossing into another service is a usable position", centre.update(31.6, -8.0))
