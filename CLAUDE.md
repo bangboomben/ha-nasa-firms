@@ -250,8 +250,8 @@ installation polls with** — that is how the limit ran out.
 2026-11-02, 15:40 UTC; NOAA's notice lists the outage as permanent. The WFS
 layer still answers 200 with zero features in all twelve regions and the public
 `SUOMI_VIIRS_C2_Global_*` CSVs are header-only — an empty layer looks healthy,
-which is why nothing flagged it for six weeks. It is gone from `SATELLITES`, from the defaults and from `ORBIT_SATELLITES`.
-Stored selections are cleaned at setup by `_async_retire_satellites`, data and
+which is why nothing flagged it for six weeks. It is gone from `SATELLITES`,
+from the defaults and from `ORBIT_SATELLITES`. Stored selections are cleaned at setup by `_async_retire_satellites`, data and
 options separately because options override data as a whole; a selection that
 would end up empty takes the defaults. **That migration is not tidiness:** the
 options form prefills the stored value, and Home Assistant refuses to save a
