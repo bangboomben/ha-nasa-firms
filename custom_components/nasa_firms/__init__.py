@@ -15,6 +15,7 @@ from homeassistant.loader import async_get_loaded_integration
 from .api import (
     SATELLITES,
     CelesTrakClient,
+    CroplandGrid,
     FirmsClient,
     KeyRefusals,
     MetNoClient,
@@ -25,6 +26,7 @@ from .const import (
     CONF_MAP_KEY,
     CONF_REGION,
     CONF_SATELLITES,
+    DATA_CROPLAND,
     DATA_PLACES,
     DEFAULT_SATELLITES,
     DOMAIN,
@@ -144,6 +146,16 @@ def _async_place_index(hass: HomeAssistant) -> PlaceIndex:
     return hass.data.setdefault(DOMAIN, {}).setdefault(DATA_PLACES, PlaceIndex())
 
 
+@callback
+def _async_cropland_grid(hass: HomeAssistant) -> CroplandGrid:
+    """The cropland grid, created once and shared by every entry.
+
+    Like the place index: nothing is read here, the grid loads itself on first
+    use, inside an executor.
+    """
+    return hass.data.setdefault(DOMAIN, {}).setdefault(DATA_CROPLAND, CroplandGrid())
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: NasaFirmsConfigEntry) -> bool:
     """Set up NASA FIRMS from a config entry."""
     _async_repair_region(hass, entry)
@@ -164,6 +176,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NasaFirmsConfigEntry) ->
         _async_place_index(hass),
         _async_orbit_client(hass, session),
         _async_key_refusals(hass),
+        _async_cropland_grid(hass),
     )
     # Before the first refresh, not after: that refresh already filters, and
     # without the learned history it would republish every known factory for

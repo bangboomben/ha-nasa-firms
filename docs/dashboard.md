@@ -180,6 +180,9 @@ cards:
       **How strong** — {{ state_attr(e, 'frp_mw') }} MW of radiated heat, i.e. how fiercely it was burning as the satellite passed over.
       **How certain** — {{ state_attr(e, 'confidence') }}. That is the satellite's own confidence that this is a real fire rather than a false alarm; it runs low, nominal, high.
       **When** — {{ state_attr(e, 'acquired') }}, seen by {{ state_attr(e, 'satellites') | join(' and ') }}.
+      {%- if state_attr(e, 'on_cropland') %}
+      **Where** — on cropland. Small daytime fires there are usually field burns; that is not certain.
+      {%- endif %}
       {%- endif %}
       {%- set off = state_attr(s, 'smoke_offset') %}
       {%- set speed = state_attr(s, 'wind_speed') %}
@@ -215,7 +218,10 @@ It renders roughly like this:
 > **Last look** — a satellite passed over 41 minutes ago. Data from a pass takes up to three hours to reach FIRMS, so a quiet map straight after one is not yet an answer. Next look in 1 hour 28 minutes.
 
 Every branch is covered: no fires in range collapses it to a heading and two
-lines, a failed weather lookup only replaces the wind sentence, and below
+lines, a fire on cropland adds one line saying so (**Where** — see
+[Field fires](../README.md#field-fires); the line states where the fire is and
+stops short of calling it harmless), a failed weather lookup only replaces the
+wind sentence, and below
 roughly 3 m/s the card adds a line warning that the wind direction is then
 close to meaningless.
 

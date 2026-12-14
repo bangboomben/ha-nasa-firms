@@ -12,6 +12,7 @@ CONF_MIN_FRP = "min_frp"
 CONF_IGNORE_ZONES = "ignore_zones"
 CONF_WIND_FIRES = "wind_fires"
 CONF_AUTO_IGNORE = "auto_ignore"
+CONF_HIDE_FIELD_FIRES = "hide_field_fires"
 # Optional person or device_tracker the search centre follows. Options only,
 # and absent rather than empty when unset.
 CONF_FOLLOW_ENTITY = "follow_entity"
@@ -41,6 +42,9 @@ DEFAULT_MIN_FRP = 0.0
 # starts hiding fire data on its own is the wrong thing to hand someone who
 # never asked for it, and it matches the ignore zones, which also start empty.
 DEFAULT_AUTO_IGNORE = False
+# Off unless someone asks for it: it hides real fires, small and on farmland
+# as they are, and a fire monitor does not start doing that on its own.
+DEFAULT_HIDE_FIELD_FIRES = False
 
 # How long the per-cell history is kept in the store, and how the file is
 # named. One store per entry: two entries watch different areas, and a shared
@@ -79,10 +83,19 @@ ATTRIBUTION_PLACES = (
     "Place names from GeoNames (CC BY 4.0, creativecommons.org/licenses/by/4.0/)"
 )
 
+# ESA WorldCover is CC BY 4.0 as well. Credited while a fire carries the
+# `on_cropland` attribute, which is whenever the bundled grid could be read.
+ATTRIBUTION_CROPLAND = (
+    "Land cover © ESA WorldCover project 2021, contains modified Copernicus "
+    "Sentinel data (CC BY 4.0)"
+)
+
 # Where the shared place index lives in hass.data. One per Home Assistant, not
 # per entry: it is ~6 MB of place names (measured, 170,607 places) and two
 # entries want the same table.
 DATA_PLACES = "places"
+# Same arrangement for the cropland grid: one per Home Assistant.
+DATA_CROPLAND = "cropland"
 
 # One repair notice for the whole integration, not one per entry. The
 # CelesTrak client and its cooldown are shared across every config entry

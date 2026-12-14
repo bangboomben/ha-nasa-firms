@@ -64,6 +64,7 @@ async def async_get_config_entry_diagnostics(
             "ignore_zones": len(zones),
             "ignore_zone_radii_m": [z.get("radius") for z in zones],
             "auto_ignore": coordinator.auto_ignore,
+            "hide_field_fires": coordinator.hide_field_fires,
         },
         # Whether the search centre moves, and which position it is on right
         # now. Not whom it follows and not where that is.
@@ -100,6 +101,7 @@ async def async_get_config_entry_diagnostics(
             "fetch_cap": FETCH_COUNT,
             "ignored_detections": data.ignored_detections,
             "auto_ignored_detections": data.auto_ignored_detections,
+            "hidden_field_fires": data.hidden_field_fires,
             "fires": len(data.clusters),
             "nearest_km": data.nearest_km,
             "max_frp": data.max_frp,
@@ -128,6 +130,14 @@ async def async_get_config_entry_diagnostics(
         # the monitored area as surely as the coordinates this file redacts,
         # and the questions a bug report raises — did the dataset load, did it
         # resolve anything — are answered by the shape alone.
+        # Counts only, like the places block below.
+        "cropland": {
+            "grid_loaded": coordinator.cropland.loaded,
+            "grid_tiles": len(coordinator.cropland),
+            "fires_on_cropland": sum(data.on_cropland.values()),
+            # True means the bundled file is missing or corrupt.
+            "failing": coordinator.cropland_failing,
+        },
         "places": {
             "dataset_loaded": coordinator.places.loaded,
             "dataset_size": len(coordinator.places),

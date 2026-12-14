@@ -12,6 +12,7 @@ import csv
 import gzip
 import json
 import math
+import struct
 import threading
 import zlib
 from array import array
@@ -525,6 +526,14 @@ class FirmsCluster:
     acq_datetime: str | None
     bearing: float | None = None
     direction: str | None = None
+    # The three below feed is_field_fire() and nothing else. They describe the
+    # member detections, which the fields above have already collapsed: `frp`
+    # is the strongest member and `detections` counts every satellite and every
+    # overpass of the window together. `max_pass_detections` looks past the
+    # cluster's own edge on purpose — see _pass_group_sizes().
+    all_daytime: bool = False
+    max_pass_detections: int = 0
+    max_frp: float | None = None
 
 
 def _conf_rank(conf: str | None) -> int:
@@ -603,6 +612,157 @@ def _carry_ids(
     return carried
 
 
+# The field-fire rule. Fixed on purpose: the thresholds were measured against
+# burn scars and a national fire register (docs/TASK-field-fire-filter.md), and
+# a slider would hand the user a number nobody has evidence for.
+FIELD_FIRE_MAX_PASS_DETECTIONS = 3
+FIELD_FIRE_MAX_FRP = 15.0
+FIELD_FIRE_MIN_DISTANCE_KM = 10.0
+
+
+# Detections of one satellite that lie within this distance and this many
+# minutes of each other are one look at one fire. The distance is a little
+# over a MODIS pixel, so a line of fire chains together along its length.
+FIELD_FIRE_PASS_LINK_KM = 1.5
+FIELD_FIRE_PASS_LINK_MINUTES = 10
+
+
+def _acq_time(acq_datetime: str | None) -> datetime | None:
+    """The acquisition time as UTC, or None without a usable time of day."""
+    if not acq_datetime:
+        return None
+    text = acq_datetime.strip()
+    # A bare date would parse as midnight, and midnight UTC is broad daylight
+    # in East Asia: no time of day means no answer.
+    if ":" not in text:
+        return None
+    # _parse_feature() stores "2026-11-21 13:30 UTC"; ISO is accepted as well
+    # so the rule does not go blind if that ever changes.
+    if text.endswith(" UTC"):
+        text = text[:-4] + "+00:00"
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc)
+
+
+def is_daytime(acq_datetime: str | None, longitude: float) -> bool | None:
+    """Whether a detection was made between 06:00 and 18:00 local solar time.
+
+    The WFS carries no day/night flag, so it is derived from the acquisition
+    time and the longitude: fifteen degrees are one hour. None when the time
+    is missing or unreadable — unknown, which is not the same as night.
+    """
+    when = _acq_time(acq_datetime)
+    if when is None:
+        return None
+    solar_hour = (when.hour + when.minute / 60.0 + longitude / 15.0) % 24.0
+    return 6.0 <= solar_hour < 18.0
+
+
+def _pass_group_sizes(hotspots: list[FirmsHotspot]) -> list[int]:
+    """For each detection, how many detections its satellite pass saw there.
+
+    Detections of one satellite, minutes apart and chained by distance, form
+    one group; each detection gets its group's size. This is deliberately
+    wider than a cluster. Clusters are cut at a fixed radius around their
+    strongest pixel, so a fire line a few kilometres long falls apart into
+    several of them with three pixels each — and every piece, judged alone,
+    would look like a small burn.
+    """
+    parent = list(range(len(hotspots)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    times = [_acq_time(h.acq_datetime) for h in hotspots]
+    # Latitude bands a link-distance high, so only neighbours are compared.
+    band_deg = FIELD_FIRE_PASS_LINK_KM / 111.0
+    bands: dict[tuple[str, int], list[int]] = {}
+    for i, h in enumerate(hotspots):
+        bands.setdefault((h.satellite, int(math.floor(h.latitude / band_deg))), []).append(i)
+    window = FIELD_FIRE_PASS_LINK_MINUTES * 60.0
+    for (satellite, band), members in bands.items():
+        for other_band in (band, band + 1):
+            others = bands.get((satellite, other_band), ())
+            for i in members:
+                for j in others:
+                    if other_band == band and j <= i:
+                        continue
+                    if times[i] is None or times[j] is None:
+                        continue
+                    if abs((times[i] - times[j]).total_seconds()) > window:
+                        continue
+                    a, b = hotspots[i], hotspots[j]
+                    if (
+                        haversine_km(a.latitude, a.longitude, b.latitude, b.longitude)
+                        <= FIELD_FIRE_PASS_LINK_KM
+                    ):
+                        parent[find(i)] = find(j)
+    sizes: dict[int, int] = {}
+    for i in range(len(hotspots)):
+        root = find(i)
+        sizes[root] = sizes.get(root, 0) + 1
+    return [sizes[find(i)] for i in range(len(hotspots))]
+
+
+def _member_facts(
+    members: list[FirmsHotspot], pass_size: dict[int, int]
+) -> dict[str, Any]:
+    """What is_field_fire() needs to know about a cluster's detections."""
+    frps = [h.frp for h in members]
+    return {
+        # A member with an unknown time makes this False: the rule may only
+        # hide what it positively knows to be a daytime fire.
+        "all_daytime": all(
+            is_daytime(h.acq_datetime, h.longitude) is True for h in members
+        ),
+        "max_pass_detections": max(pass_size[id(h)] for h in members),
+        "max_frp": None if any(f is None for f in frps) else max(frps),
+    }
+
+
+def is_field_fire(cluster: FirmsCluster, on_cropland: bool) -> bool:
+    """Whether a fire looks like a farmer burning crop residue.
+
+    Small, weak, seen by day only, on cropland, and not close to the watched
+    point. Every condition must hold; anything unknown fails it, so a fire is
+    never hidden for lack of data.
+    """
+    return (
+        on_cropland is True
+        and cluster.all_daytime
+        and 0 < cluster.max_pass_detections <= FIELD_FIRE_MAX_PASS_DETECTIONS
+        and cluster.max_frp is not None
+        and cluster.max_frp < FIELD_FIRE_MAX_FRP
+        and cluster.distance_km > FIELD_FIRE_MIN_DISTANCE_KM
+    )
+
+
+def split_field_fires(
+    clusters: list[FirmsCluster], on_cropland: dict[str, bool]
+) -> tuple[list[FirmsCluster], list[FirmsCluster]]:
+    """Sort fires into (shown, hidden as field fires), keeping their order.
+
+    `on_cropland` maps cluster ids to the grid's answer. A fire missing from
+    it - the grid could not be read - is shown.
+    """
+    shown: list[FirmsCluster] = []
+    hidden: list[FirmsCluster] = []
+    for cluster in clusters:
+        if is_field_fire(cluster, on_cropland.get(cluster.id, False)):
+            hidden.append(cluster)
+        else:
+            shown.append(cluster)
+    return shown, hidden
+
+
 def cluster_hotspots(
     hotspots_with_distance: list[tuple[FirmsHotspot, float]],
     cluster_radius_km: float = 1.0,
@@ -621,6 +781,11 @@ def cluster_hotspots(
     behaviour this function had before.
     """
     ordered = sorted(hotspots_with_distance, key=lambda hd: -(hd[0].frp or 0.0))
+    everything = [hotspot for hotspot, _ in ordered]
+    pass_size = {
+        id(hotspot): size
+        for hotspot, size in zip(everything, _pass_group_sizes(everything))
+    }
     raw: list[dict[str, Any]] = []
     for hotspot, dist in ordered:
         target = None
@@ -643,9 +808,11 @@ def cluster_hotspots(
                     "conf": hotspot.confidence,
                     "bright": hotspot.brightness,
                     "acq": hotspot.acq_datetime,
+                    "members": [hotspot],
                 }
             )
             continue
+        target["members"].append(hotspot)
         target["sats"].add(hotspot.satellite)
         target["count"] += 1
         if hotspot.frp is not None:
@@ -678,6 +845,7 @@ def cluster_hotspots(
                 acq_datetime=c["acq"],
                 bearing=round(brg) if brg is not None else None,
                 direction=cardinal(brg) if brg is not None else None,
+                **_member_facts(c["members"], pass_size),
             )
         )
     clusters.sort(key=lambda c: c.distance_km)
@@ -1672,11 +1840,18 @@ class FirmsClient:
         acq = None
         if props.get("acq_date"):
             # acq_time arrives as HHMM, sometimes float-formatted ("1134.0").
-            try:
-                t = f"{int(float(props.get('acq_time') or 0)):04d}"
-            except (TypeError, ValueError):
-                t = "0000"
-            acq = f"{props['acq_date']} {t[:2]}:{t[2:]} UTC"
+            # Without a usable time only the date is kept. Midnight is not a
+            # stand-in: "00:00 UTC" is a real pass time, and early afternoon
+            # in East Asia, where it would read as a daytime detection.
+            acq = str(props["acq_date"])
+            raw_time = props.get("acq_time")
+            if raw_time is not None and raw_time != "":
+                try:
+                    t = f"{int(float(raw_time)):04d}"
+                except (TypeError, ValueError):
+                    t = ""
+                if t:
+                    acq = f"{props['acq_date']} {t[:2]}:{t[2:]} UTC"
 
         # No `daynight`, on purpose. The layer schema declares the field —
         # DescribeFeatureType lists it as a string — but the GeoJSON never
@@ -2139,3 +2314,134 @@ class PlaceIndex:
             country=self._country_table[self._country_of[index]],
             distance_km=round(distance_km, 1),
         )
+
+
+# --- Cropland ----------------------------------------------------------------
+
+# A world grid of 0.02 degree cells, one bit each: set where at least half of
+# the cell is cropland in ESA WorldCover 2021. Built by
+# tools/build_cropland_grid.py, which also documents the file format.
+CROPLAND_FILE = Path(__file__).with_name("cropland.bin")
+CROPLAND_MAGIC = b"NFCL1\n"
+CROPLAND_TILE_CACHE = 16
+
+
+class CroplandDataError(Exception):
+    """The bundled cropland grid is missing or unreadable.
+
+    Deliberately not a FirmsError: it must never be mistaken for a failed
+    fetch. A broken grid costs the cropland answer and nothing else.
+    """
+
+
+class CroplandGrid:
+    """Is this spot cropland? Answered from the bundled grid, offline.
+
+    One grid serves every config entry and stays for the lifetime of the
+    process, like PlaceIndex. `load()` reads the file and blocks; call it from
+    an executor. `is_cropland()` is cheap after that: it unpacks one 2.8 kB
+    tile the first time a region is asked about and keeps the last few.
+    """
+
+    def __init__(self, path: Path | str | None = None) -> None:
+        self._path = Path(path) if path is not None else CROPLAND_FILE
+        self._cells_per_degree = 0
+        self._tile_degrees = 0
+        # South-west corner -> the tile's compressed bitmap.
+        self._tiles: dict[tuple[int, int], bytes] = {}
+        self._decoded: OrderedDict[tuple[int, int], bytes] = OrderedDict()
+        self._loaded = False
+        # Latched so an unreadable file is reported once, not every cycle.
+        self._failed = False
+        # Entries set up concurrently, each from its own executor thread.
+        self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        return len(self._tiles)
+
+    @property
+    def loaded(self) -> bool:
+        """Whether the grid is in memory. For diagnostics."""
+        return self._loaded
+
+    def load(self) -> None:
+        """Read the grid into memory. Idempotent, blocking.
+
+        Raises CroplandDataError once if the file is unusable, then stays
+        silent. Every tile is unpacked once here and thrown away again: an
+        interrupted download is the realistic corruption, and it should
+        surface now, as one warning, rather than as a wrong "not cropland"
+        for whichever region happens to sit in the damaged part.
+        """
+        with self._lock:
+            if self._loaded or self._failed:
+                return
+            try:
+                self._read()
+            except (OSError, ValueError, struct.error, zlib.error) as err:
+                self._failed = True
+                self._tiles = {}
+                raise CroplandDataError(
+                    f"cropland grid unreadable ({self._path.name}): {err}"
+                ) from err
+            self._loaded = True
+
+    def _read(self) -> None:
+        data = self._path.read_bytes()
+        head = len(CROPLAND_MAGIC)
+        if data[:head] != CROPLAND_MAGIC:
+            raise ValueError("not a cropland grid")
+        cells, degrees, count = struct.unpack_from("<HHI", data, head)
+        if not cells or not degrees:
+            raise ValueError("empty grid geometry")
+        side = cells * degrees
+        expected = (side * side + 7) // 8
+        tiles: dict[tuple[int, int], bytes] = {}
+        position = head + 8
+        for _ in range(count):
+            lat, lon, offset, length = struct.unpack_from("<hhII", data, position)
+            position += 12
+            blob = data[offset : offset + length]
+            if len(blob) != length or len(zlib.decompress(blob)) != expected:
+                raise ValueError(f"tile {lat}/{lon} is damaged")
+            tiles[(lat, lon)] = blob
+        self._cells_per_degree = cells
+        self._tile_degrees = degrees
+        self._tiles = tiles
+
+    def is_cropland(self, latitude: float, longitude: float) -> bool | None:
+        """True on cropland, False elsewhere, None while the grid is unavailable.
+
+        A place the grid has no tile for - open sea, the poles, a region
+        without any cropland - is plainly False.
+        """
+        if not self._loaded:
+            return None
+        degrees = self._tile_degrees
+        # 180 E and 180 W are the same meridian; fold it onto the western one.
+        longitude = (longitude + 180.0) % 360.0 - 180.0
+        corner = (
+            int(math.floor(latitude / degrees)) * degrees,
+            int(math.floor(longitude / degrees)) * degrees,
+        )
+        if corner not in self._tiles:
+            return False
+        side = self._cells_per_degree * degrees
+        # Rows run north to south, so they count down from the tile's top edge.
+        row = min(int((corner[0] + degrees - latitude) * self._cells_per_degree), side - 1)
+        col = min(int((longitude - corner[1]) * self._cells_per_degree), side - 1)
+        bit = row * side + col
+        bitmap = self._tile(corner)
+        return bool(bitmap[bit // 8] & (0x80 >> (bit % 8)))
+
+    def _tile(self, corner: tuple[int, int]) -> bytes:
+        with self._lock:
+            bitmap = self._decoded.get(corner)
+            if bitmap is None:
+                bitmap = zlib.decompress(self._tiles[corner])
+                self._decoded[corner] = bitmap
+                if len(self._decoded) > CROPLAND_TILE_CACHE:
+                    self._decoded.popitem(last=False)
+            else:
+                self._decoded.move_to_end(corner)
+            return bitmap

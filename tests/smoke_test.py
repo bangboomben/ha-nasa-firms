@@ -519,6 +519,172 @@ def test_clustering() -> None:
     check("no detections means no clusters", api.cluster_hotspots([], 1.0, (0, 0)) == [])
 
 
+def test_field_fire_rule() -> None:
+    """Small daytime fires on cropland, and everything that keeps one visible."""
+    print("field fires: rule")
+    check("13:30 UTC at 3.9 E is day", api.is_daytime("2026-11-21T13:30:00Z", 3.9) is True)
+    check("01:30 UTC at 3.9 E is night", api.is_daytime("2026-11-21T01:30:00Z", 3.9) is False)
+    check("01:30 UTC at 170 E is day", api.is_daytime("2026-11-21T01:30:00Z", 170.0) is True)
+    check("no time is unknown", api.is_daytime(None, 3.9) is None)
+    # The shape _parse_feature() actually stores, built from acq_date and
+    # acq_time. The ISO form above is what a future FIRMS field would carry.
+    check("the stored format reads as day", api.is_daytime("2026-11-21 13:30 UTC", 3.9) is True)
+    check("the stored format reads as night", api.is_daytime("2026-11-21 01:30 UTC", 3.9) is False)
+    check("garbage is unknown", api.is_daytime("yesterday", 3.9) is None)
+
+    def spot(frp, when="2026-11-21 13:30 UTC", sat="noaa21", dlat=0.0):
+        return (
+            api.FirmsHotspot(43.70 + dlat, 4.20, sat, frp=frp, acq_datetime=when),
+            31.0,
+        )
+
+    def one(spots):
+        return api.cluster_hotspots(spots, 1.0, (43.60, 3.90))[0]
+
+    small = one([spot(4.2), spot(3.0, dlat=0.003)])
+    check("small daytime fire on cropland is a field fire", api.is_field_fire(small, True))
+    check("same fire off cropland is not", not api.is_field_fire(small, False))
+    check("15 MW is not below 15", not api.is_field_fire(one([spot(15.0)]), True))
+    check("14.9 MW is", api.is_field_fire(one([spot(14.9)]), True))
+    check(
+        "a night detection keeps it visible",
+        not api.is_field_fire(
+            one([spot(4.2), spot(3.0, when="2026-11-22 01:30 UTC")]), True
+        ),
+    )
+    four = one([spot(4.0, dlat=d) for d in (0.0, 0.002, 0.004, 0.006)])
+    check("four detections in one overpass keep it visible", not api.is_field_fire(four, True))
+    twice = one(
+        [
+            spot(4.0),
+            spot(3.0, dlat=0.002),
+            spot(4.0, sat="noaa20", when="2026-11-21 12:40 UTC"),
+            spot(3.0, sat="noaa20", when="2026-11-21 12:40 UTC", dlat=0.002),
+        ]
+    )
+    check("two per overpass, seen twice, is still a field fire", api.is_field_fire(twice, True))
+    check("missing FRP keeps it visible", not api.is_field_fire(one([spot(None)]), True))
+    check(
+        "one member without FRP keeps it visible",
+        not api.is_field_fire(one([spot(4.0), spot(None, dlat=0.002)]), True),
+    )
+    check("missing time keeps it visible", not api.is_field_fire(one([spot(4.2, when=None)]), True))
+    close = api.cluster_hotspots(
+        [
+            (
+                api.FirmsHotspot(
+                    43.61, 3.91, "noaa21", frp=4.2, acq_datetime="2026-11-21 13:30 UTC"
+                ),
+                1.4,
+            )
+        ],
+        1.0,
+        (43.60, 3.90),
+    )[0]
+    check("closer than 10 km is never a field fire", not api.is_field_fire(close, True))
+
+
+def test_field_fire_line_and_missing_time() -> None:
+    """Review findings: a fire line must not be hidden in pieces, nor a timeless detection."""
+    print("field fires: fire lines and missing times")
+    origin = (43.60, 3.90)
+
+    def line(n, step_deg, strongest=0, sat="noaa21", minute=30):
+        # A row of pixels running north; `strongest` picks which one leads.
+        return [
+            (
+                api.FirmsHotspot(
+                    43.70 + i * step_deg,
+                    4.20,
+                    sat,
+                    frp=6.0 if i == strongest else 4.0,
+                    acq_datetime=f"2026-11-21 13:{minute:02d} UTC",
+                ),
+                31.0 + i * step_deg * 111.0,
+            )
+            for i in range(n)
+        ]
+
+    def hidden_of(spots):
+        clusters = api.cluster_hotspots(spots, 1.0, origin)
+        _, hidden = api.split_field_fires(clusters, {c.id: True for c in clusters})
+        return len(clusters), len(hidden)
+
+    # VIIRS pixels are 375 m apart: 0.0034 degrees of latitude.
+    for n, lead in ((8, 0), (12, 0), (8, 4)):
+        count, hidden = hidden_of(line(n, 0.0034, lead))
+        check(f"a line of {n} VIIRS pixels (strongest #{lead}) is not hidden", hidden == 0, f"{hidden} of {count} clusters hidden")
+    count, hidden = hidden_of(line(6, 0.010))
+    check("six MODIS pixels 1.1 km apart are not hidden", hidden == 0, f"{hidden} of {count}")
+    count, hidden = hidden_of(line(3, 0.0034))
+    check("three pixels in a row still are a field fire", (count, hidden) == (1, 1), f"{hidden} of {count}")
+
+    # One pass can straddle a minute boundary.
+    spots = line(3, 0.0034, minute=30) + [
+        (api.FirmsHotspot(43.70 + i * 0.0034, 4.203, "noaa21", frp=4.0, acq_datetime="2026-11-21 13:31 UTC"), 31.0)
+        for i in range(2)
+    ]
+    count, hidden = hidden_of(spots)
+    check("five pixels across a minute boundary are one pass", hidden == 0, f"{hidden} of {count}")
+
+    # Two separate small burns 5 km apart stay two field fires.
+    far = line(2, 0.0034) + [
+        (api.FirmsHotspot(43.75, 4.20, "noaa21", frp=4.0, acq_datetime="2026-11-21 13:30 UTC"), 35.0),
+        (api.FirmsHotspot(43.7534, 4.20, "noaa21", frp=4.0, acq_datetime="2026-11-21 13:30 UTC"), 35.3),
+    ]
+    check("two small burns 5 km apart are both field fires", hidden_of(far) == (2, 2), f"{hidden_of(far)}")
+
+    # A date without a time of day is not a daytime detection.
+    check("a bare date is unknown, not midnight", api.is_daytime("2026-11-21", 135.0) is None)
+    feature = {
+        "geometry": {"coordinates": [135.0, -30.0]},
+        "properties": {"acq_date": "2026-11-21", "frp": 4.0, "confidence": "n"},
+    }
+    parsed = api.FirmsClient._parse_feature(feature, "noaa21")
+    check("a feature without acq_time gets no invented time", parsed is not None and "00:00" not in (parsed.acq_datetime or ""), f"{parsed and parsed.acq_datetime!r}")
+    check("and is therefore never daytime", api.is_daytime(parsed.acq_datetime, parsed.longitude) is None)
+    feature["properties"]["acq_time"] = "0"
+    parsed = api.FirmsClient._parse_feature(feature, "noaa21")
+    check("a real midnight pass keeps its time", parsed.acq_datetime == "2026-11-21 00:00 UTC", f"{parsed.acq_datetime!r}")
+    check("and midnight UTC at 135 E is day", api.is_daytime(parsed.acq_datetime, 135.0) is True)
+
+
+def test_hidden_fire_keeps_its_id() -> None:
+    """A field fire that grows comes back as the fire it was, not as a new one."""
+    print("field fires: hiding and coming back")
+    origin = (43.60, 3.90)
+
+    def at(lat, lon, frp, when, dist=31.0):
+        return (api.FirmsHotspot(lat, lon, "noaa21", frp=frp, acq_datetime=when), dist)
+
+    day1 = api.cluster_hotspots(
+        [
+            at(43.700, 4.200, 4.0, "2026-11-21 13:30 UTC"),
+            at(43.900, 4.600, 4.0, "2026-11-21 13:30 UTC", 65.0),
+        ],
+        1.0,
+        origin,
+    )
+    field, forest = day1
+    visible, hidden = api.split_field_fires(day1, {field.id: True, forest.id: False})
+    check("the fire on cropland is hidden", [c.id for c in hidden] == [field.id])
+    check("the other one stays", [c.id for c in visible] == [forest.id])
+    visible, hidden = api.split_field_fires(day1, {})
+    check("without a grid answer nothing is hidden", len(visible) == 2 and not hidden)
+    visible, hidden = api.split_field_fires([], {})
+    check("no fires, nothing to split", visible == [] and hidden == [])
+
+    # The coordinator hands ALL of yesterday's clusters to the next cycle,
+    # hidden ones included. That is what this pins: were the hidden fire left
+    # out, it would come back under a fresh id and as a brand-new entity.
+    day2 = api.cluster_hotspots(
+        [at(43.702, 4.203, 60.0, "2026-11-22 01:30 UTC", 31.2)], 1.0, origin, day1
+    )
+    visible, hidden = api.split_field_fires(day2, {day2[0].id: True})
+    check("grown and burning at night it is visible", len(visible) == 1 and not hidden)
+    check("and it kept its id", day2[0].id == field.id, f"{day2[0].id} vs {field.id}")
+
+
 def test_id_carry_over() -> None:
     """A fire keeps its id while its centroid drifts."""
     print("id carry-over")
@@ -1387,6 +1553,106 @@ class TimingOutOrbitSession:
         raise asyncio.TimeoutError()
 
 
+def _load_tool(name: str):
+    """Import a script from tools/ without it being a package."""
+    path = Path(__file__).resolve().parent.parent / "tools" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"tool_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _grid_file(tmp: str, cells: list[tuple[int, int]]) -> Path:
+    """A one-tile grid, 42..45 N and 3..6 E, with the given (row, col) set."""
+    tool = _load_tool("build_cropland_grid")
+    bitmap = bytearray(2813)
+    for row, col in cells:
+        bit = row * 150 + col
+        bitmap[bit // 8] |= 0x80 >> (bit % 8)
+    path = Path(tmp) / "cropland.bin"
+    path.write_bytes(tool.pack_grid({(42, 3): bytes(bitmap)}))
+    return path
+
+
+def test_cropland_grid() -> None:
+    """The lookup finds the right cell, and never raises for a place off the map."""
+    print("cropland grid: lookup")
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # Row 0 is the northernmost 0.02 degree strip of the tile.
+        grid = api.CroplandGrid(_grid_file(tmp, [(0, 0), (149, 149), (65, 60)]))
+        check("an unloaded grid answers None", grid.is_cropland(43.70, 4.20) is None)
+        grid.load()
+        check("a loaded grid says so", grid.loaded)
+        check("north-west corner cell", grid.is_cropland(44.99, 3.01) is True)
+        check("south-east corner cell", grid.is_cropland(42.01, 5.99) is True)
+        check("cell at 43.69 N 4.21 E", grid.is_cropland(43.69, 4.21) is True)
+        check("its neighbour is not cropland", grid.is_cropland(43.69, 4.23) is False)
+        check("the row below is not cropland", grid.is_cropland(43.67, 4.21) is False)
+        check("a tile that is not in the file", grid.is_cropland(40.54, 23.01) is False)
+        check("the date line does not raise", grid.is_cropland(10.0, 180.0) is False)
+        check("west of the date line does not raise", grid.is_cropland(10.0, -180.0) is False)
+        check("the pole does not raise", grid.is_cropland(90.0, 0.0) is False)
+        check("the south pole does not raise", grid.is_cropland(-90.0, 0.0) is False)
+        check("the tile's north edge belongs to the tile above", grid.is_cropland(45.0, 3.01) is False)
+
+    shipped = api.CroplandGrid()
+    try:
+        shipped.load()
+    except api.CroplandDataError:
+        print("  --   shipped grid not present, ground checks skipped")
+        return
+    check("Camargue rice fields are cropland", shipped.is_cropland(43.60, 4.45) is True)
+    check("Cevennes forest is not", shipped.is_cropland(44.15, 3.60) is False)
+    check("open sea is not", shipped.is_cropland(43.00, 4.50) is False)
+
+
+def test_cropland_grid_failures() -> None:
+    """A broken grid costs the cropland answer and nothing else."""
+    print("cropland grid: failure modes")
+    import tempfile
+
+    missing = api.CroplandGrid(Path(__file__).parent / "no-such-file.bin")
+    try:
+        missing.load()
+        check("a missing grid raises CroplandDataError", False, "no exception")
+    except api.CroplandDataError as err:
+        check("a missing grid raises CroplandDataError", True)
+        check("the error names the file", "no-such-file" in str(err), f"got {err!r}")
+    try:
+        missing.load()
+        check("a second load stays silent", True)
+    except api.CroplandDataError:
+        check("a second load stays silent", False, "raised again")
+    check("a failed grid reports itself unloaded", not missing.loaded)
+    check("a failed grid answers None", missing.is_cropland(43.7, 4.2) is None)
+    check("CroplandDataError is not a FirmsError", not issubclass(api.CroplandDataError, api.FirmsError))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        good = _grid_file(tmp, [(0, 0)]).read_bytes()
+        broken = {
+            "wrong magic": b"XXXXXX" + good[6:],
+            "cut inside the header": good[:10],
+            "cut inside the index": good[:20],
+            "cut inside a tile": good[:40],
+            "a tile that is not zlib": good[:-20] + b"\x00" * 20,
+            "an empty file": b"",
+        }
+        for name, data in broken.items():
+            path = Path(tmp) / "broken.bin"
+            path.write_bytes(data)
+            grid = api.CroplandGrid(path)
+            try:
+                grid.load()
+                check(f"{name} raises CroplandDataError", False, "no exception")
+            except api.CroplandDataError:
+                check(f"{name} raises CroplandDataError", True)
+            except Exception as err:  # noqa: BLE001 - the point of the test
+                check(f"{name} raises CroplandDataError", False, f"{type(err).__name__}")
+            check(f"{name}: the lookup answers None", grid.is_cropland(44.99, 3.01) is None)
+
+
 def test_orbit_parsing_and_drift() -> None:
     """OMM parsing and short-horizon drift against a recorded SGP4 vector."""
     print("satellite orbits: parsing and drift")
@@ -1817,11 +2083,16 @@ def main() -> int:
     test_ignore_zones()
     test_persistent_sources()
     test_clustering()
+    test_field_fire_rule()
+    test_field_fire_line_and_missing_time()
+    test_hidden_fire_keeps_its_id()
     test_id_carry_over()
     test_parse_wind()
     test_place_index()
     test_place_index_concurrent_load()
     test_place_index_failures()
+    test_cropland_grid()
+    test_cropland_grid_failures()
     test_orbit_parsing_and_drift()
     test_orbit_cooldown_rules()
     test_orbit_element_age_limit()

@@ -52,11 +52,13 @@
           "min_confidence": "Mindest-Konfidenz",
           "min_frp": "Mindest-Feuerstrahlungsleistung (0 = kein Filter)",
           "wind_fires": "Feuer mit Windmessung",
-          "auto_ignore": "Gelernte Dauerwärmequellen ausblenden"
+          "auto_ignore": "Gelernte Dauerwärmequellen ausblenden",
+          "hide_field_fires": "Feldfeuer ausblenden"
         },
         "data_description": {
           "wind_fires": "Für wie viele der nächstgelegenen Feuer pro Zyklus der Wind an ihren eigenen Koordinaten abgefragt wird. Jedes Feuer ist eine Anfrage an MET Norway pro Aktualisierung; Feuer jenseits dieser Zahl tragen keine Windattribute.",
-          "auto_ignore": "Lernt, welche Stellen Monat für Monat strahlen — Fabriken, Fackeln, Brennöfen — und blendet deren übliche Detektionen aus. Eine Stelle muss über 60 Tage hinweg auftauchen, bevor sie zählt; die ersten zwei Monate passiert also nichts. Eine Detektion, die deutlich heller ist als das übliche Niveau dieser Stelle, wird immer angezeigt — ein echtes Feuer neben einer Fabrik kommt also durch."
+          "auto_ignore": "Lernt, welche Stellen Monat für Monat strahlen — Fabriken, Fackeln, Brennöfen — und blendet deren übliche Detektionen aus. Eine Stelle muss über 60 Tage hinweg auftauchen, bevor sie zählt; die ersten zwei Monate passiert also nichts. Eine Detektion, die deutlich heller ist als das übliche Niveau dieser Stelle, wird immer angezeigt — ein echtes Feuer neben einer Fabrik kommt also durch.",
+          "hide_field_fires": "Blendet kleine Feuer aus, die tagsüber auf Ackerland brennen. Meist verbrennen dort Bauern Erntereste. Feuer näher als 10 km werden immer angezeigt. Wird ein Feuer größer oder brennt es nachts weiter, erscheint es wieder. Olivenhaine, Obstwiesen und Weinberge zählen nicht als Ackerland."
         }
       },
       "follow": {
