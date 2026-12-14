@@ -136,6 +136,11 @@ filter:
 Without such a card, give each location its own map listing its fire entities
 explicitly, or accept that one card means one combined view.
 
+An entry that [follows a person or device](../README.md#following-a-person-or-device)
+keeps the `origin` of its fixed point from the setup, wherever the person is.
+The filter above therefore keeps working as they move — read `origin` there as
+the entry's name, not as the place the distances are measured from.
+
 ## The map plus everything the integration knows
 
 A map answers *where*. This pairs it with the rest — how far, how strong, seen
