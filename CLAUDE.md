@@ -289,6 +289,38 @@ setup retry run as *background* tasks, so a test has to
 `await hass.async_block_till_done(wait_background_tasks=True)` after moving
 the clock, or it asserts one cycle behind.
 
+**Field fires (built 2026-12-14; not released yet).** Design and evidence in
+`docs/TASK-field-fire-filter.md`. Every fire carries `on_cropland`, and one
+options switch, off by default, hides the typical field burn: on cropland,
+daytime only, at most three detections per satellite pass, every detection
+under 15 MW, more than 10 km from the entry's centre. Decisions not to reopen:
+
+- **One switch, fixed thresholds** (maintainer, 2026-12-14: it has to be
+  simple for people who are not technical). The numbers are the ones checked
+  against burn scars and Portugal's fire register; a slider would offer values
+  nobody tested.
+- **The 10 km protection is part of the rule**, not an option. The maintainer
+  would not switch the filter on if a field fire 3 km from the house could
+  show up a pass late.
+- **The rule counts per pass** (`max_pass_detections`, `all_daytime`,
+  `max_frp` on the cluster). A cluster merges every satellite and both days of
+  the window, so its plain `detections` would disqualify a burn merely for
+  being seen twice. That translation was **not** replayed against the archive.
+- **Hidden fires stay in `_previous_clusters`.** Otherwise one that grows
+  comes back under a new id, as a new entity.
+- **No verdict wording.** `on_cropland` is where the fire is. The dashboard
+  line says "usually field burns; that is not certain" and that is as far as
+  it goes, the same line the wind sentence holds.
+- **The grid is annual crops only** (WorldCover class 40). Olive groves,
+  orchards and vineyards read False, and the options text says so, because in
+  the Mediterranean that is where much of the burning happens.
+- The acquisition time is stored as `2026-11-21 13:30 UTC`, not ISO.
+  `is_daytime` reads both; a parser that only knew ISO would make the rule
+  hide nothing, silently.
+- Rebuilding `cropland.bin`: `tools/build_cropland_grid.py`, about ten minutes,
+  no key. NASA's `type` column as a list of static sources was looked at in the
+  same work and deliberately left out; it is a separate decision.
+
 ## Conventions
 
 - Code, comments, commit messages, README: English. Conversation with the

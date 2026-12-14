@@ -162,18 +162,69 @@ A source that shuts down fades out by itself: it stops refreshing its days, its
 span eventually falls back under the threshold, and it is a normal detection
 again.
 
+## Field fires
+
+In farming country most of what the satellites report between autumn and
+spring is not a wildfire. It is a farmer burning stubble or prunings: real
+fire, lit on purpose, out by evening. Two things help with that.
+
+**Every fire says whether it lies on cropland.** The attribute `on_cropland`
+is `true` or `false` on each fire, looked up in a land-cover grid that ships
+with the integration. Nothing is fetched. It is a fact about the ground, not a
+verdict on the fire: a wildfire can start in a field.
+
+**One switch hides the typical field fire.** *Configure* → **Satellites and
+filters** → **Hide field fires**. It is **off by default**, and there is
+nothing to tune. A fire is hidden only while all of this is true:
+
+- it lies on cropland,
+- every detection of it was made during the day,
+- no satellite pass saw more than three detections of it,
+- every detection was weaker than 15 MW,
+- it is more than 10 km away from the point you are watching.
+
+The moment one of them stops being true, the fire is back: it grew, it got
+stronger, or it was still burning at night. It returns as the same entity it
+would have been. Anything within 10 km is always shown, whatever it looks
+like. How many fires are hidden right now is on the hotspot sensor as
+`hidden_field_fires`.
+
+What you give up, so you can decide:
+
+- **A fire that starts in a field shows up one satellite pass later** than it
+  otherwise would, which can mean half a day. That is the price of the switch,
+  and the reason for the 10 km rule.
+- **"Cropland" means annual crops**: cereals, maize, rice, vegetables. Olive
+  groves, orchards and vineyards count as trees or shrubs in the source data,
+  so prunings burnt there are *not* hidden.
+- **It was checked in southern Europe only.** Against Portugal's national fire
+  register for 2023 to 2025, the rule would have hidden 4 of 1,480 wildfires at
+  their first sighting, the largest of them 18 ha, and none of the 164 that
+  reached 100 ha. Against mapped burn scars it hid none of 368 in southern
+  France and 4 of 439 in Greece, the largest 137 ha. Elsewhere it is untested.
+- **How much it removes depends on the land.** In those three regions it
+  marked 9 %, 5 % and 41 % of the detections that left no burn scar. In hill
+  and forest country expect it to do very little.
+- The check ran on NASA's archive, one satellite pass at a time. The
+  integration merges passes of up to two days into one fire, and the rule was
+  written to count per pass for that reason, but that last step was not
+  replayed against the archive.
+
+The grid is ESA WorldCover 2021 reduced to "at least half cropland, yes or no"
+in cells of about 2 km. It adds 0.8 MB to the download.
+
 ## Entities
 
 Per config entry:
 
 | Entity | Meaning |
 |---|---|
-| `sensor.<name>_hotspots` | Number of deduplicated fires in the radius (attributes: raw detections, per-satellite counts, fetch errors, `truncated`, `ignored_detections`) |
+| `sensor.<name>_hotspots` | Number of deduplicated fires in the radius (attributes: raw detections, per-satellite counts, fetch errors, `truncated`, `ignored_detections`, `auto_ignored_detections`, `hidden_field_fires`) |
 | `sensor.<name>_nearest_hotspot` | Distance to the closest fire (`unknown` when there is none). Attributes: `nearest_entity_id`, `bearing`, `direction`, `wind_bearing`, `wind_direction`, `wind_speed`, `smoke_offset` — `wind_speed` is the raw value in **m/s**, for calculating with |
 | `sensor.<name>_wind_at_nearest_hotspot` | The same wind speed as an entity, so it carries its unit and follows your unit system (km/h on a metric instance, mph on a US one). Put this one on a dashboard |
 | `sensor.<name>_max_fire_radiative_power` | Strongest fire in MW, with `strongest_entity_id` pointing at the fire it comes from |
 | `sensor.<name>_next_satellite_observation` | When one of your satellites next passes over, with the satellite, the window, how close it comes and the sub-satellite point as attributes — plus `previous_observation` and `previous_satellite` for the pass just gone ([see below](#satellite-observation-times)) |
-| `geo_location.*` (source `nasa_firms`) | One entity per fire, with `bearing`, `direction`, `frp_mw`, `intensity`, `confidence`, `satellites`, `detections`, `brightness_k`, `acquired`, `origin`, `place_name`, `place_distance_km` ([see below](#place-names)) — plus `wind_bearing`, `wind_direction`, `wind_speed` and `smoke_offset` on the nearest fires ([see below](#wind-and-smoke-drift)) |
+| `geo_location.*` (source `nasa_firms`) | One entity per fire, with `bearing`, `direction`, `frp_mw`, `intensity`, `confidence`, `satellites`, `detections`, `brightness_k`, `acquired`, `origin`, `place_name`, `place_distance_km` ([see below](#place-names)), `on_cropland` ([see above](#field-fires)) — plus `wind_bearing`, `wind_direction`, `wind_speed` and `smoke_offset` on the nearest fires ([see below](#wind-and-smoke-drift)) |
 
 **The distance is not always in kilometres, and the fires always are.** The
 nearest-hotspot sensor is a distance sensor, so Home Assistant shows it in your
@@ -453,5 +504,12 @@ Place names from [GeoNames](https://www.geonames.org/), used under
 is their `cities1000` export trimmed to name, coordinates and country code; it
 is shipped with the integration and never queried over the network. This
 project is not affiliated with or endorsed by GeoNames.
+
+Land cover © ESA WorldCover project 2021 / contains modified Copernicus
+Sentinel data (2021) processed by the ESA WorldCover consortium, used under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The bundled grid is
+derived from its cropland class and reduced to one yes-or-no value per cell of
+about 2 km; it is shipped with the integration and never queried over the
+network. This project is not affiliated with or endorsed by ESA.
 
 License: [MIT](LICENSE)
