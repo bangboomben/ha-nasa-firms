@@ -382,6 +382,71 @@ def test_clustering() -> None:
     check("no detections means no clusters", api.cluster_hotspots([], 1.0, (0, 0)) == [])
 
 
+def test_field_fire_rule() -> None:
+    """Small daytime fires on cropland, and everything that keeps one visible."""
+    print("field fires: rule")
+    check("13:30 UTC at 3.9 E is day", api.is_daytime("2026-11-21T13:30:00Z", 3.9) is True)
+    check("01:30 UTC at 3.9 E is night", api.is_daytime("2026-11-21T01:30:00Z", 3.9) is False)
+    check("01:30 UTC at 170 E is day", api.is_daytime("2026-11-21T01:30:00Z", 170.0) is True)
+    check("no time is unknown", api.is_daytime(None, 3.9) is None)
+    # The shape _parse_feature() actually stores, built from acq_date and
+    # acq_time. The ISO form above is what a future FIRMS field would carry.
+    check("the stored format reads as day", api.is_daytime("2026-11-21 13:30 UTC", 3.9) is True)
+    check("the stored format reads as night", api.is_daytime("2026-11-21 01:30 UTC", 3.9) is False)
+    check("garbage is unknown", api.is_daytime("yesterday", 3.9) is None)
+
+    def spot(frp, when="2026-11-21 13:30 UTC", sat="noaa21", dlat=0.0):
+        return (
+            api.FirmsHotspot(43.70 + dlat, 4.20, sat, frp=frp, acq_datetime=when),
+            31.0,
+        )
+
+    def one(spots):
+        return api.cluster_hotspots(spots, 1.0, (43.60, 3.90))[0]
+
+    small = one([spot(4.2), spot(3.0, dlat=0.003)])
+    check("small daytime fire on cropland is a field fire", api.is_field_fire(small, True))
+    check("same fire off cropland is not", not api.is_field_fire(small, False))
+    check("15 MW is not below 15", not api.is_field_fire(one([spot(15.0)]), True))
+    check("14.9 MW is", api.is_field_fire(one([spot(14.9)]), True))
+    check(
+        "a night detection keeps it visible",
+        not api.is_field_fire(
+            one([spot(4.2), spot(3.0, when="2026-11-22 01:30 UTC")]), True
+        ),
+    )
+    four = one([spot(4.0, dlat=d) for d in (0.0, 0.002, 0.004, 0.006)])
+    check("four detections in one overpass keep it visible", not api.is_field_fire(four, True))
+    twice = one(
+        [
+            spot(4.0),
+            spot(3.0, dlat=0.002),
+            spot(4.0, sat="noaa20", when="2026-11-21 12:40 UTC"),
+            spot(3.0, sat="noaa20", when="2026-11-21 12:40 UTC", dlat=0.002),
+        ]
+    )
+    check("two per overpass, seen twice, is still a field fire", api.is_field_fire(twice, True))
+    check("missing FRP keeps it visible", not api.is_field_fire(one([spot(None)]), True))
+    check(
+        "one member without FRP keeps it visible",
+        not api.is_field_fire(one([spot(4.0), spot(None, dlat=0.002)]), True),
+    )
+    check("missing time keeps it visible", not api.is_field_fire(one([spot(4.2, when=None)]), True))
+    close = api.cluster_hotspots(
+        [
+            (
+                api.FirmsHotspot(
+                    43.61, 3.91, "noaa21", frp=4.2, acq_datetime="2026-11-21 13:30 UTC"
+                ),
+                1.4,
+            )
+        ],
+        1.0,
+        (43.60, 3.90),
+    )[0]
+    check("closer than 10 km is never a field fire", not api.is_field_fire(close, True))
+
+
 def test_id_carry_over() -> None:
     """A fire keeps its id while its centroid drifts."""
     print("id carry-over")
@@ -1677,6 +1742,7 @@ def main() -> int:
     test_ignore_zones()
     test_persistent_sources()
     test_clustering()
+    test_field_fire_rule()
     test_id_carry_over()
     test_parse_wind()
     test_place_index()

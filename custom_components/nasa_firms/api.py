@@ -404,6 +404,13 @@ class FirmsCluster:
     acq_datetime: str | None
     bearing: float | None = None
     direction: str | None = None
+    # The three below feed is_field_fire() and nothing else. They describe the
+    # member detections, which the fields above have already collapsed: `frp`
+    # is the strongest member and `detections` counts every satellite and every
+    # overpass of the window together.
+    all_daytime: bool = False
+    max_pass_detections: int = 0
+    max_frp: float | None = None
 
 
 def _conf_rank(conf: str | None) -> int:
@@ -482,6 +489,73 @@ def _carry_ids(
     return carried
 
 
+# The field-fire rule. Fixed on purpose: the thresholds were measured against
+# burn scars and a national fire register (docs/TASK-field-fire-filter.md), and
+# a slider would hand the user a number nobody has evidence for.
+FIELD_FIRE_MAX_PASS_DETECTIONS = 3
+FIELD_FIRE_MAX_FRP = 15.0
+FIELD_FIRE_MIN_DISTANCE_KM = 10.0
+
+
+def is_daytime(acq_datetime: str | None, longitude: float) -> bool | None:
+    """Whether a detection was made between 06:00 and 18:00 local solar time.
+
+    The WFS carries no day/night flag, so it is derived from the acquisition
+    time and the longitude: fifteen degrees are one hour. None when the time
+    is missing or unreadable — unknown, which is not the same as night.
+    """
+    if not acq_datetime:
+        return None
+    text = acq_datetime.strip()
+    # _parse_feature() stores "2026-11-21 13:30 UTC"; ISO is accepted as well
+    # so the rule does not go blind if that ever changes.
+    if text.endswith(" UTC"):
+        text = text[:-4] + "+00:00"
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is not None:
+        when = when.astimezone(timezone.utc)
+    solar_hour = (when.hour + when.minute / 60.0 + longitude / 15.0) % 24.0
+    return 6.0 <= solar_hour < 18.0
+
+
+def _member_facts(members: list[FirmsHotspot]) -> dict[str, Any]:
+    """What is_field_fire() needs to know about a cluster's detections."""
+    per_pass: dict[tuple[str, str | None], int] = {}
+    for h in members:
+        key = (h.satellite, h.acq_datetime)
+        per_pass[key] = per_pass.get(key, 0) + 1
+    frps = [h.frp for h in members]
+    return {
+        # A member with an unknown time makes this False: the rule may only
+        # hide what it positively knows to be a daytime fire.
+        "all_daytime": all(
+            is_daytime(h.acq_datetime, h.longitude) is True for h in members
+        ),
+        "max_pass_detections": max(per_pass.values()),
+        "max_frp": None if any(f is None for f in frps) else max(frps),
+    }
+
+
+def is_field_fire(cluster: FirmsCluster, on_cropland: bool) -> bool:
+    """Whether a fire looks like a farmer burning crop residue.
+
+    Small, weak, seen by day only, on cropland, and not close to the watched
+    point. Every condition must hold; anything unknown fails it, so a fire is
+    never hidden for lack of data.
+    """
+    return (
+        on_cropland is True
+        and cluster.all_daytime
+        and 0 < cluster.max_pass_detections <= FIELD_FIRE_MAX_PASS_DETECTIONS
+        and cluster.max_frp is not None
+        and cluster.max_frp < FIELD_FIRE_MAX_FRP
+        and cluster.distance_km > FIELD_FIRE_MIN_DISTANCE_KM
+    )
+
+
 def cluster_hotspots(
     hotspots_with_distance: list[tuple[FirmsHotspot, float]],
     cluster_radius_km: float = 1.0,
@@ -522,9 +596,11 @@ def cluster_hotspots(
                     "conf": hotspot.confidence,
                     "bright": hotspot.brightness,
                     "acq": hotspot.acq_datetime,
+                    "members": [hotspot],
                 }
             )
             continue
+        target["members"].append(hotspot)
         target["sats"].add(hotspot.satellite)
         target["count"] += 1
         if hotspot.frp is not None:
@@ -557,6 +633,7 @@ def cluster_hotspots(
                 acq_datetime=c["acq"],
                 bearing=round(brg) if brg is not None else None,
                 direction=cardinal(brg) if brg is not None else None,
+                **_member_facts(c["members"]),
             )
         )
     clusters.sort(key=lambda c: c.distance_km)
