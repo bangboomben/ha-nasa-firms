@@ -596,6 +596,23 @@ ORBIT_TIMEOUT = 20
 # it more often than that.  The client is shared across config entries, so this
 # cache both respects that policy and avoids duplicate downloads locally.
 ORBIT_ELEMENT_TTL = timedelta(hours=2)
+# How old elements may get, counted from their epoch, before a failed refresh
+# means "no observation times" rather than "keep using these". Two hours is
+# when to ask again, not when the answer goes bad: a short CelesTrak outage
+# used to blank the sensor while perfectly good elements sat in this cache.
+#
+# Measured 2026-12-14 on 11-13 archived element sets per spacecraft, July to
+# December 2026: predict from the old set, compare with the set published
+# later. NOAA-20 and NOAA-21 stay within 6 s even at 14 days, because they are
+# held on station. The limit is set by a spacecraft that changes its orbit in
+# the meantime, which old elements cannot know: Terra did around 2026-12-09
+# and then slipped 42 s per day -- under two and a half minutes at three days,
+# up to four at five. A pass that only grazes the swath can flip in or out at
+# any age; that stayed at about 1 in 70 up to the limit. Comparing against SGP4
+# alone hides the slip, because it fails the same way. Suomi NPP does far worse
+# while it is being taken out of its orbit, but it stopped delivering fire data
+# on 2026-11-02, so the limit is not tuned to it.
+ORBIT_ELEMENT_MAX_AGE = timedelta(days=3)
 # Two cooldowns, because "do not repeat a failed request" covers two very
 # different answers.  A 403 or a 404 is about us -- blocked client, wrong
 # CATNR -- and asking again soon changes nothing, so it costs a full day.  A
@@ -630,8 +647,8 @@ class OrbitError(Exception):
 class OrbitHTTPError(OrbitError):
     """CelesTrak returned a non-success response.
 
-    The failed request is not retried on the normal update cycle. The client
-    allows one fresh attempt only after the 24-hour cooldown.
+    The failed request is not retried on the normal update cycle. How long the
+    client holds off depends on the status -- see ``_orbit_cooldown``.
     """
 
     def __init__(self, status: int) -> None:
@@ -794,8 +811,9 @@ def _solve_kepler(mean_anomaly: float, ecc: float) -> float:
 def _kepler_eci(elements: OrbitElements, when: datetime) -> tuple[float, float, float]:
     """Approximate ECI position using two-body Kepler + first-order J2 drift.
 
-    This is not SGP4 and is intentionally used only inside the bounded
-    ``ORBIT_PREDICTION_HORIZON`` around a freshly cached element set.
+    This is not SGP4 and is intentionally used only within
+    ``ORBIT_PREDICTION_HORIZON`` of now, from elements no older than
+    ``ORBIT_ELEMENT_MAX_AGE`` unless CelesTrak itself serves older ones.
     """
     earth_radius = 6378.137
     j2 = 1.08262668e-3
@@ -1002,64 +1020,117 @@ class CelesTrakClient:
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self._session = session
         self._element_cache: dict[int, tuple[datetime, OrbitElements]] = {}
-        # A non-200 is a stop condition under CelesTrak policy. Do not retry
-        # the failed request on the 15-minute update cycle; allow one fresh
-        # attempt only after a full-day cooldown.
-        self._http_blocked_status: int | None = None
-        self._http_blocked_until: datetime | None = None
+        # A failed request is a stop condition under CelesTrak policy: nothing
+        # is asked again until the hold is over. It covers every spacecraft,
+        # because it is one server -- and because the coordinator waits for
+        # this before it hands out fire data, so three timeouts in a row would
+        # hold the fires back for a minute.
+        self._blocked_status: int | None = None
+        self._blocked_reason = ""
+        self._blocked_until: datetime | None = None
+        self._last_failure: str | None = None
+
+    def status(self) -> dict[str, Any]:
+        """What the predictions currently rest on. For diagnostics.
+
+        Falling back to older elements is silent by design, so this is where it
+        shows: a cause on record next to a download more than two hours old.
+        """
+        now = datetime.now(timezone.utc)
+        keys = {
+            sat.norad_id: sat.key for sats in ORBIT_SATELLITES.values() for sat in sats
+        }
+        holding = self._blocked_until is not None and now < self._blocked_until
+        return {
+            "holding_off_until": self._blocked_until if holding else None,
+            "last_failure": self._last_failure,
+            "elements": {
+                keys[norad_id]: {"downloaded": downloaded, "epoch": elements.epoch}
+                for norad_id, (downloaded, elements) in self._element_cache.items()
+            },
+        }
+
+    def _hold(
+        self, now: datetime, cooldown: timedelta, reason: str, status: int | None = None
+    ) -> None:
+        """Ask CelesTrak for nothing until the cooldown is over."""
+        self._blocked_status = status
+        self._blocked_reason = reason
+        self._blocked_until = now + cooldown
 
     async def _elements(
         self, spacecraft: OrbitSatellite
     ) -> OrbitElements:
-        """Return cached or freshly fetched CelesTrak OMM JSON elements."""
+        """Return the elements to predict from, refreshed when that is due.
+
+        When the refresh fails, the ones already in hand stay in use up to
+        ``ORBIT_ELEMENT_MAX_AGE``. Only without any does the failure surface.
+        """
         now = datetime.now(timezone.utc)
-        if (
-            self._http_blocked_status is not None
-            and self._http_blocked_until is not None
-        ):
-            if now < self._http_blocked_until:
-                raise OrbitHTTPError(self._http_blocked_status)
-            self._http_blocked_status = None
-            self._http_blocked_until = None
         cached = self._element_cache.get(spacecraft.norad_id)
         if cached and now - cached[0] < ORBIT_ELEMENT_TTL:
             return cached[1]
+        try:
+            elements = await self._fetch(spacecraft, now)
+        except OrbitError as err:
+            self._last_failure = str(err)
+            # Looked up again: another entry may have refreshed it meanwhile.
+            cached = self._element_cache.get(spacecraft.norad_id)
+            if cached and now - cached[1].epoch < ORBIT_ELEMENT_MAX_AGE:
+                return cached[1]
+            raise
+        self._last_failure = None
+        self._element_cache[spacecraft.norad_id] = (now, elements)
+        return elements
+
+    async def _fetch(
+        self, spacecraft: OrbitSatellite, now: datetime
+    ) -> OrbitElements:
+        """Download one spacecraft's OMM JSON elements, unless holding off."""
+        if self._blocked_until is not None and now < self._blocked_until:
+            if self._blocked_status is not None:
+                raise OrbitHTTPError(self._blocked_status)
+            raise OrbitError(self._blocked_reason)
         url = CELESTRAK_GP_URL.format(norad=spacecraft.norad_id)
         try:
             async with self._session.get(
                 url, timeout=aiohttp.ClientTimeout(total=ORBIT_TIMEOUT)
             ) as response:
                 if response.status != 200:
-                    # Deliberately no retry on this cycle: CelesTrak asks
-                    # clients to stop on an error rather than repeatedly hit
-                    # the service. How long we stop for depends on what the
-                    # status actually says -- see ORBIT_BUSY_STATUSES.
-                    self._http_blocked_status = response.status
-                    self._http_blocked_until = now + _orbit_cooldown(
-                        response.status, response.headers.get("Retry-After")
+                    # How long we stop for depends on what the status actually
+                    # says -- see ORBIT_BUSY_STATUSES.
+                    error = OrbitHTTPError(response.status)
+                    self._hold(
+                        now,
+                        _orbit_cooldown(
+                            response.status, response.headers.get("Retry-After")
+                        ),
+                        str(error),
+                        response.status,
                     )
-                    raise OrbitHTTPError(response.status)
-                self._http_blocked_status = None
-                self._http_blocked_until = None
+                    raise error
+                # The server is up, whatever a request made alongside this one
+                # ran into.
+                self._blocked_until = None
                 try:
                     payload = json.loads(await response.text())
                 except (json.JSONDecodeError, UnicodeDecodeError) as err:
                     raise OrbitError(
                         f"Invalid CelesTrak JSON for {spacecraft.label}: {err}"
                     ) from err
-        except OrbitHTTPError:
-            raise
         except asyncio.TimeoutError as err:
             # str() of a TimeoutError is empty, so folding it into the generic
             # message logged "CelesTrak request failed: " with nothing after
             # the colon -- which is exactly how every real timeout read on the
             # live instance. Same trap FIRMS and met.no already carry a note
             # about; any future client here needs the same separate clause.
-            raise OrbitError(
-                f"CelesTrak request timed out after {ORBIT_TIMEOUT} s"
-            ) from err
+            reason = f"CelesTrak request timed out after {ORBIT_TIMEOUT} s"
+            self._hold(now, ORBIT_BUSY_COOLDOWN, reason)
+            raise OrbitError(reason) from err
         except aiohttp.ClientError as err:
-            raise OrbitError(f"CelesTrak request failed: {err}") from err
+            reason = f"CelesTrak request failed: {err}"
+            self._hold(now, ORBIT_BUSY_COOLDOWN, reason)
+            raise OrbitError(reason) from err
 
         if (
             not isinstance(payload, list)
@@ -1069,9 +1140,7 @@ class CelesTrakClient:
             raise OrbitError(
                 f"No usable orbital elements returned for {spacecraft.label}"
             )
-        elements = _parse_omm_json(payload[0])
-        self._element_cache[spacecraft.norad_id] = (now, elements)
-        return elements
+        return _parse_omm_json(payload[0])
 
     @staticmethod
     def _configured_spacecraft(sources: list[str]) -> list[OrbitSatellite]:
@@ -1087,14 +1156,16 @@ class CelesTrakClient:
     ) -> ObservationSchedule:
         """Return the immediately previous/next configured observation.
 
-        Any orbit-source failure raises ``OrbitError``.  The Home Assistant
-        coordinator deliberately catches it and continues with FIRMS fire data.
+        ``OrbitError`` means at least one spacecraft has no usable elements:
+        the source failed and nothing recent enough was in hand.  The Home
+        Assistant coordinator deliberately catches it and continues with FIRMS
+        fire data.
         """
         spacecraft = self._configured_spacecraft(sources)
         if not spacecraft:
             return ObservationSchedule()
-        # Fetch sequentially on purpose.  A non-200 is a stop condition under
-        # the CelesTrak policy; do not launch additional requests after one.
+        # Fetch sequentially on purpose.  A failed request is a stop condition
+        # under the CelesTrak policy; do not launch additional ones after it.
         orbital_elements: list[tuple[OrbitSatellite, OrbitElements]] = []
         for sat in spacecraft:
             elements = await self._elements(sat)

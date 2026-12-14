@@ -217,10 +217,11 @@ close to meaningless.
 **The last-look line stays in the no-fire case on purpose** — that is the one
 place on the card where it changes the meaning. “No active fires” on its own
 reads as an all-clear; “no active fires, and the last satellite pass was seven
-hours ago” reads as what it is. It disappears only when CelesTrak has never
-answered, and it carries a `now()` reference for the reason spelled out in
-[Is the data still arriving?](templates.md#is-the-data-still-arriving) — without
-one the elapsed time would freeze until some other state changed.
+hours ago” reads as what it is. It disappears only when there are no orbital
+elements to predict from: CelesTrak has not answered since the last restart, or
+not for about three days. It carries a `now()` reference for the reason spelled
+out in [Is the data still arriving?](templates.md#is-the-data-still-arriving) —
+without one the elapsed time would freeze until some other state changed.
 
 **Why the card reads the wind twice.** The speed it prints comes from the wind
 *entity*, so it arrives with a unit attached and in whatever your instance
