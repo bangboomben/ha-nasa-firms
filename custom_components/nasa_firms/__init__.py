@@ -1,6 +1,8 @@
 """The NASA FIRMS Wildfire Monitor integration."""
 from __future__ import annotations
 
+import logging
+
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -9,11 +11,21 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_loaded_integration
 
-from .api import CelesTrakClient, FirmsClient, MetNoClient, PlaceIndex
+from .api import (
+    SATELLITES,
+    CelesTrakClient,
+    FirmsClient,
+    KeyRefusals,
+    MetNoClient,
+    PlaceIndex,
+    supported_satellites,
+)
 from .const import (
     CONF_MAP_KEY,
     CONF_REGION,
+    CONF_SATELLITES,
     DATA_PLACES,
+    DEFAULT_SATELLITES,
     DOMAIN,
     SOURCES_STORAGE_KEY,
     SOURCES_STORAGE_VERSION,
@@ -21,6 +33,8 @@ from .const import (
 )
 from .coordinator import FirmsCoordinator, NasaFirmsConfigEntry
 from .services import async_setup_services
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.GEO_LOCATION, Platform.SENSOR]
 
@@ -59,6 +73,44 @@ def _async_repair_region(hass: HomeAssistant, entry: NasaFirmsConfigEntry) -> No
     )
 
 
+@callback
+def _async_retire_satellites(hass: HomeAssistant, entry: NasaFirmsConfigEntry) -> None:
+    """Take satellites that no longer deliver out of a stored selection.
+
+    Suomi NPP ended on 2026-11-02 and is gone from the selector, but it was a
+    default, so nearly every existing entry still has it stored. Left there it
+    is more than a wasted request per cycle: the options form would prefill a
+    value it no longer offers, and Home Assistant refuses to save a form that
+    still holds one ("Schema validation failed at 'satellites'").
+
+    An entry watching Suomi NPP alone moves to the defaults. Those are the two
+    satellites carrying the same instrument, which is the switch NASA itself
+    recommends — and the alternative is an entry that sees nothing.
+
+    Data and options are cleaned separately, because options override data as
+    a whole: either can be the one in effect.
+    """
+    changes: dict[str, dict] = {}
+    for name, stored in (("data", entry.data), ("options", entry.options)):
+        selected = stored.get(CONF_SATELLITES)
+        if selected is None or all(sat in SATELLITES for sat in selected):
+            continue
+        kept = supported_satellites(selected, DEFAULT_SATELLITES)
+        changes[name] = {**stored, CONF_SATELLITES: kept}
+        # A warning only where the entry now watches something the user never
+        # picked. Losing a satellite that delivered nothing changes nothing.
+        replaced = not any(sat in SATELLITES for sat in selected)
+        _LOGGER.log(
+            logging.WARNING if replaced else logging.INFO,
+            "%s: FIRMS no longer delivers data for %s, so it was taken out of "
+            "this entry's satellites. It %s %s",
+            entry.title,
+            ", ".join(sat for sat in selected if sat not in SATELLITES),
+            "had no other satellite and now watches" if replaced else "keeps",
+            ", ".join(kept),
+        )
+    if changes:
+        hass.config_entries.async_update_entry(entry, **changes)
 
 
 @callback
@@ -67,6 +119,16 @@ def _async_orbit_client(hass: HomeAssistant, session) -> CelesTrakClient:
     return hass.data.setdefault(DOMAIN, {}).setdefault(
         "orbit_client", CelesTrakClient(session)
     )
+
+
+@callback
+def _async_key_refusals(hass: HomeAssistant) -> KeyRefusals:
+    """How long FIRMS has been refusing each entry's key, kept across setups.
+
+    Here and not on the coordinator: an entry that cannot be set up gets a new
+    coordinator on every retry, and each one would see its first refusal.
+    """
+    return hass.data.setdefault(DOMAIN, {}).setdefault("key_refusals", KeyRefusals())
 
 
 @callback
@@ -84,6 +146,7 @@ def _async_place_index(hass: HomeAssistant) -> PlaceIndex:
 async def async_setup_entry(hass: HomeAssistant, entry: NasaFirmsConfigEntry) -> bool:
     """Set up NASA FIRMS from a config entry."""
     _async_repair_region(hass, entry)
+    _async_retire_satellites(hass, entry)
     session = async_get_clientsession(hass)
     client = FirmsClient(session, entry.data[CONF_MAP_KEY], entry.data[CONF_REGION])
     weather = MetNoClient(
@@ -91,7 +154,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: NasaFirmsConfigEntry) ->
         USER_AGENT.format(version=async_get_loaded_integration(hass, DOMAIN).version),
     )
     coordinator = FirmsCoordinator(
-        hass, entry, client, weather, _async_place_index(hass), _async_orbit_client(hass, session)
+        hass,
+        entry,
+        client,
+        weather,
+        _async_place_index(hass),
+        _async_orbit_client(hass, session),
+        _async_key_refusals(hass),
     )
     # Before the first refresh, not after: that refresh already filters, and
     # without the learned history it would republish every known factory for

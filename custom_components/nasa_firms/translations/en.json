@@ -15,13 +15,14 @@
       },
       "reauth_confirm": {
         "title": "Update FIRMS MAP_KEY",
+        "description": "FIRMS has refused the stored MAP_KEY for more than an hour. A transaction limit that was used up is normally free again after ten minutes, so by now the key itself is the likelier cause — unless something else keeps using the same key. The integration goes on trying, and this prompt closes by itself if the stored key starts working again. A new key is free at {map_key_url}.",
         "data": {
           "map_key": "FIRMS MAP_KEY"
         }
       }
     },
     "error": {
-      "invalid_auth": "FIRMS rejected the MAP_KEY.",
+      "invalid_auth": "FIRMS refused this MAP_KEY. It gives the same answer for a key it does not know and for one whose transaction limit is used up, so check the key first — and if it is correct, wait ten minutes and try again.",
       "cannot_connect": "Could not reach the FIRMS servers — check your connection and try again.",
       "no_region": "FIRMS has no service covering that location. Its feeds are regional and leave parts of the world out; this spot falls in one of the gaps.",
       "no_satellites": "Select at least one satellite.",

@@ -25,7 +25,7 @@ and fixes what that approach structurally can't:
 
 *Live screenshot (dark theme, standard map card with `cluster: false`): seven
 fires inside one monitored area in southern France, 30 July 2026. Each marker is
-one logical fire — merged from up to three satellites — coloured by its fire
+one logical fire — merged from every satellite that saw it — coloured by its fire
 radiative power, yellow for low and orange for moderate. The circle is the
 configured radius around the watched location.*
 
@@ -42,7 +42,8 @@ the `cluster` option the recommended card below depends on.
 ## Setup
 
 1. Get a free MAP_KEY at <https://firms.modaps.eosdis.nasa.gov/api/map_key/>
-   (rate limit 5 000 requests / 10 min — this integration uses a handful per 15 minutes).
+   (limit: 5 000 transactions per 10 minutes — this integration uses a handful
+   per 15 minutes; [what happens if the limit runs out](#honest-limitations)).
 2. Settings → Devices & Services → Add Integration → **NASA FIRMS Wildfire Monitor**.
 3. Enter the key, drag the location pin onto the spot you want to watch, set
    the radius, choose satellites and filters. FIRMS splits the world into a
@@ -84,6 +85,12 @@ that](#honest-limitations)), minimum confidence, minimum fire
 radiative power, [ignore zones](#ignore-zones) and
 [learned heat sources](#learned-heat-sources) can all be changed later via the
 entry's *Configure* dialog.
+
+The satellites on offer are NOAA-20 and NOAA-21 (both VIIRS) and Terra/Aqua
+(MODIS). Suomi NPP was a third VIIRS source until its fire data ended on
+2026-11-02. An entry that still had it selected drops it by itself, and one
+that watched nothing else switches to NOAA-20 and NOAA-21 — the same
+instrument on the two satellites that still deliver.
 
 **The radius tops out at 500 km.** FIRMS returns at most 1000 detections per
 satellite per request, and a large enough area hits that ceiling — at which
@@ -312,8 +319,13 @@ step with the version you installed:
 
 ## Honest limitations
 
-- **Not a real-time alarm.** VIIRS satellites pass ~2× per day each (three
-  satellites shrink the gap to a few hours), plus up to ~3 h processing
+- **Not a real-time alarm.** Each VIIRS satellite passes about twice a day,
+  and a second satellite does not halve the wait: the looks of NOAA-20 and
+  NOAA-21 fall into the same two bunches a day, each two to three hours wide,
+  with roughly 9 to 12 hours between them (measured at 43.6° N over four days
+  in December 2026). The
+  [Next satellite observation](#satellite-observation-times) sensor shows the
+  real times for your location. On top comes up to ~3 h processing
   latency. This reliably answers *"where is it burning and how far from me"* —
   a freshly ignited fire can be invisible for hours. Pair it with your
   country's official warning channel (in Europe: the `meteoalarm` integration).
@@ -322,6 +334,19 @@ step with the version you installed:
   category at all. Someone in the community thread had been relying on it for
   exactly this. Regional feeds such as `nsw_rural_fire_service_feed` and
   `qld_bushfire_feed` do cover fire, but only their own corner of the world.
+- **A used-up MAP_KEY limit and a wrong MAP_KEY look the same.** FIRMS
+  allows a key 5 000 transactions in any ten minutes and answers `HTTP 403
+  Exceeding allowed transaction limit.` once they are gone — and gives the very
+  same answer, word for word, for a key it has never heard of (checked against
+  the live service on 2026-12-14). One answer cannot tell the two apart, so the
+  integration goes by how long it lasts. A refused cycle leaves the entities
+  `unavailable` and the next cycle simply asks again. Only when FIRMS has
+  refused the key for a full hour does Home Assistant ask you for a new one,
+  and the polling goes on while it asks; if the stored key starts working
+  again, the request withdraws itself. The integration on its own stays far
+  below the limit. What uses a key up is something else sharing it — bulk
+  downloads from the FIRMS archive in particular — so give those a key of
+  their own.
 - **The "24 h" window is yesterday and today in UTC, not the last 24 hours.**
   FIRMS fills its `24hrs` layer by calendar day, so right after midnight UTC
   it holds roughly a day of detections and just before the next midnight

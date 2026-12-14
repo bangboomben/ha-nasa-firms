@@ -42,6 +42,13 @@ api = importlib.util.module_from_spec(_spec)
 sys.modules["firms_api"] = api
 _spec.loader.exec_module(api)
 
+# const.py holds the defaults and is free of Home Assistant imports as well.
+_const_spec = importlib.util.spec_from_file_location(
+    "firms_const", _ROOT / "custom_components" / "nasa_firms" / "const.py"
+)
+const = importlib.util.module_from_spec(_const_spec)
+_const_spec.loader.exec_module(const)
+
 FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "metno_compact.json").read_text())
 # The fixture was recorded at 12:59Z on 2026-07-27; its steps run 12:00-16:00Z.
 RECORDED_AT = datetime(2026, 7, 27, 12, 59, tzinfo=timezone.utc)
@@ -152,6 +159,45 @@ def test_regions() -> None:
             w < e and s < n and -180 <= w and e <= 180 and -90 <= s and n <= 90
             for w, s, e, n in api.REGION_BOUNDS.values()
         ),
+    )
+
+
+def test_retired_satellites() -> None:
+    """Suomi NPP stopped delivering on 2026-11-02 and is gone everywhere.
+
+    Its WFS layers still answer, with zero features in every region, so
+    nothing about a fetch gives it away. What would: a selector offering it,
+    an overpass that yields no data, or an entry left with no satellite at all.
+    """
+    print("retired satellites")
+    supported = api.supported_satellites
+    default = const.DEFAULT_SATELLITES
+    check("Suomi NPP is not offered any more", "snpp" not in api.SATELLITES)
+    check(
+        "every default is on offer",
+        bool(default) and set(default) <= set(api.SATELLITES),
+        f"got {default}",
+    )
+    check(
+        "passes are predicted for exactly the satellites on offer",
+        set(api.ORBIT_SATELLITES) == set(api.SATELLITES),
+        f"got {set(api.ORBIT_SATELLITES) ^ set(api.SATELLITES)}",
+    )
+    check(
+        "an entry on the old default keeps the two that deliver",
+        supported(["noaa20", "noaa21", "snpp"], default) == ["noaa20", "noaa21"],
+    )
+    check(
+        "an entry on Suomi NPP alone moves to the defaults",
+        supported(["snpp"], default) == default,
+    )
+    check(
+        "nothing the user left out is added while something remains",
+        supported(["snpp", "modis"], default) == ["modis"],
+    )
+    check(
+        "a selection without retired satellites is left alone",
+        supported(["modis", "noaa21"], default) == ["modis", "noaa21"],
     )
 
 
@@ -528,9 +574,9 @@ async def test_firms_client_failures() -> None:
         check("HTTP 500 raises FirmsError", True)
         check("naming the status", "500" in str(err))
 
-    # FirmsAuthError subclasses FirmsError, so getting the plain kind here
-    # would silently skip the reauth flow. A rejection is only final once
-    # both hosts said no — the fallback itself is test_firms_host_fallback.
+    # FirmsRefusedError subclasses FirmsError, so getting the plain kind here
+    # would never lead to a new key being asked for. A refusal only counts
+    # once both hosts said no — the fallback itself is test_firms_host_fallback.
     client = api.FirmsClient(
         FakeSession(FakeResponse(403, "denied", {}), FakeResponse(403, "denied", {})),
         "key",
@@ -538,9 +584,9 @@ async def test_firms_client_failures() -> None:
     )
     try:
         await client.fetch("noaa20", api.WINDOW_24H, bbox)
-        check("HTTP 403 from both hosts raises FirmsAuthError", False, "no exception")
-    except api.FirmsAuthError as err:
-        check("HTTP 403 from both hosts raises FirmsAuthError", True)
+        check("HTTP 403 from both hosts raises FirmsRefusedError", False, "no exception")
+    except api.FirmsRefusedError as err:
+        check("HTTP 403 from both hosts raises FirmsRefusedError", True)
         check(
             "naming both hosts and NASA's answer",
             "firms.modaps" in str(err)
@@ -548,8 +594,96 @@ async def test_firms_client_failures() -> None:
             and "denied" in str(err),
             f"got {err!r}",
         )
+        check(
+            "and that a used-up limit reads the same",
+            "transaction limit" in str(err),
+            f"got {err!r}",
+        )
     except api.FirmsError as err:
-        check("HTTP 403 from both hosts raises FirmsAuthError", False, f"got FirmsError: {err}")
+        check("HTTP 403 from both hosts raises FirmsRefusedError", False, f"got FirmsError: {err}")
+
+
+async def test_firms_refusal_is_not_a_verdict() -> None:
+    """A refused MAP_KEY is not known to be a bad one.
+
+    Recorded on 2026-12-14. A key that had been fetching all morning drew
+    this from both hosts once its transaction limit was used up, and a key
+    that was never registered draws the same status and the same sentence.
+    The client cannot tell them apart, so it must not behave as if it could:
+    whichever host knows the key is still the one to ask next time.
+    """
+    print("FIRMS client: a refusal is not a verdict")
+    bbox = (43.0, 3.0, 44.0, 4.0)
+    empty = json.dumps({"type": "FeatureCollection", "features": []})
+    limit = FakeResponse(403, "Exceeding allowed transaction limit.", {})
+
+    session = FakeSession(
+        FakeResponse(403, "Exceeding allowed transaction limit.", {}),  # firms
+        FakeResponse(200, empty, {}),  # firms2 knows the key
+        limit,  # firms2, limit used up
+        limit,  # firms never knew it and says the same
+        FakeResponse(200, empty, {}),  # firms2, ten minutes later
+    )
+    client = api.FirmsClient(session, "key", "Europe")
+    await client.fetch("noaa20", api.WINDOW_24H, bbox)
+    try:
+        await client.fetch("noaa20", api.WINDOW_24H, bbox)
+        check("a used-up limit raises FirmsRefusedError", False, "no exception")
+    except api.FirmsRefusedError as err:
+        check("a used-up limit raises FirmsRefusedError", True)
+        check("quoting NASA's sentence", "transaction limit" in str(err), f"got {err!r}")
+    except api.FirmsError as err:
+        check("a used-up limit raises FirmsRefusedError", False, f"got {err!r}")
+    check(
+        "the host that knows the key was asked first",
+        session.calls[2]["url"].startswith("https://firms2.modaps"),
+        f"got {session.calls[2]['url']}",
+    )
+    result = await client.fetch("noaa20", api.WINDOW_24H, bbox)
+    check("the next cycle fetches again", result == [])
+    check(
+        "from the host that knows the key, in one request",
+        len(session.calls) == 5
+        and session.calls[4]["url"].startswith("https://firms2.modaps"),
+        f"got {[c['url'][:22] for c in session.calls]}",
+    )
+
+
+def test_key_refusals() -> None:
+    """How long a refusal may last before it stops looking like a used-up limit.
+
+    One answer cannot separate a bad key from a spent limit; time can. The
+    limit is counted over ten minutes, so a refusal that is still there an
+    hour later is no longer that — and a key that works again clears it.
+    """
+    print("FIRMS client: how long a refusal may last")
+    start = datetime(2026, 12, 14, 10, 47, tzinfo=UTC)
+    grace = api.KEY_REFUSAL_GRACE
+    watch = api.KeyRefusals()
+    check("the first refusal is not a reason to ask for a key", not watch.refused("a", start))
+    check(
+        "nor is one a quarter of an hour later",
+        not watch.refused("a", start + timedelta(minutes=15)),
+    )
+    check(
+        "nor just short of the grace period",
+        not watch.refused("a", start + grace - timedelta(seconds=1)),
+    )
+    check("once it has lasted that long, it is", watch.refused("a", start + grace))
+    check("and stays one", watch.refused("a", start + grace + timedelta(minutes=15)))
+    check("another key has its own clock", not watch.refused("b", start + grace))
+    check("a key that works again reports that it was refused", watch.accepted("a"))
+    check("but only once", not watch.accepted("a"))
+    check("a key that was never refused has nothing to report", not watch.accepted("c"))
+    check(
+        "after that the clock starts over",
+        not watch.refused("a", start + grace + timedelta(minutes=30)),
+    )
+    check(
+        "the grace period outlasts FIRMS's counting window several times",
+        grace >= 4 * api.FIRMS_LIMIT_WINDOW,
+        f"got {grace} against {api.FIRMS_LIMIT_WINDOW}",
+    )
 
 
 async def test_firms_host_fallback() -> None:
@@ -1079,7 +1213,7 @@ def test_configured_spacecraft() -> None:
     print("satellite orbits: configured spacecraft")
     expand = api.CelesTrakClient._configured_spacecraft
     default = expand(["noaa20", "noaa21", "snpp"])
-    check("default sources map to three spacecraft", [s.key for s in default] == ["noaa20", "noaa21", "snpp"])
+    check("a retired source predicts no passes", [s.key for s in default] == ["noaa20", "noaa21"])
     modis = expand(["modis"])
     check("MODIS expands to Terra and Aqua", [s.key for s in modis] == ["terra", "aqua"])
     deduped = expand(["noaa20", "noaa20", "modis"])
@@ -1265,6 +1399,7 @@ def main() -> int:
     test_geometry()
     test_smoke_offset()
     test_regions()
+    test_retired_satellites()
     test_confidence()
     test_intensity()
     test_ignore_zones()
@@ -1280,6 +1415,8 @@ def main() -> int:
     test_configured_spacecraft()
     asyncio.run(test_firms_client_failures())
     asyncio.run(test_firms_host_fallback())
+    asyncio.run(test_firms_refusal_is_not_a_verdict())
+    test_key_refusals()
     asyncio.run(test_client_request())
     asyncio.run(test_client_caching())
     asyncio.run(test_client_cache_bounds())

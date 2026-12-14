@@ -324,12 +324,17 @@ doing what you meant it to.
 
 **`satellite_errors`** names each satellite whose fetch failed this cycle and
 why — a timeout ("FIRMS request timed out after 60 s"), a connection error, an
-HTTP status. The other satellites' data is unaffected, so the counts are
-merely *lower*, not gone. Two things it never holds: a **rejected MAP_KEY**
-starts the re-authentication flow instead of filling an attribute, and a cycle
-where **every** satellite fails does not fill it either — the whole update then
+HTTP status, FIRMS refusing the MAP_KEY. The other satellites' data is
+unaffected, so the counts are merely *lower*, not gone. The one thing it never
+holds is a cycle where **every** satellite fails — the whole update then
 counts as failed and the entities go `unavailable`. Partial trouble shows in
 the attribute, total failure in the state.
+
+A **refused MAP_KEY** is such a total failure and, for the first hour, nothing
+more. FIRMS answers a used-up transaction limit and a key it does not know in
+the same words, so the integration asks again every cycle and only prompts for
+a new key once the refusal has lasted an hour — and keeps polling while it
+does. [The README has the details](../README.md#honest-limitations).
 
 Which is also why **a `0` on the hotspots sensor is always a real zero**: a
 cycle that worked and found nothing renders as the number `0` with

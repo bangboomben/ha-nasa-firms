@@ -29,7 +29,7 @@ import aiohttp
 # a key can fetch data on one and draw HTTP 403 from the other (GitHub
 # issue #2; confirmed 2026-08-14 with two real keys that each work on only
 # one of them). Which host knows a given key is not visible anywhere, so the
-# client asks the second host before treating a rejection as final.
+# client asks the second host before it reports a refusal.
 FIRMS_HOSTS = (
     "https://firms.modaps.eosdis.nasa.gov",
     "https://firms2.modaps.eosdis.nasa.gov",
@@ -45,12 +45,28 @@ KM_PER_DEG_LAT = 111.0
 EARTH_DIAMETER_KM = 12742.0
 
 # FIRMS WFS layer name fragments (fires_<satellite>_<window>) and UI labels.
+#
+# "snpp" (Suomi NPP) was here until NASA ended its data on 2026-11-02. Do not
+# add it back because the layer still exists: checked on 2026-12-14, it answers
+# HTTP 200 in all twelve regions, with zero features everywhere. Entries that
+# still have it stored go through supported_satellites().
 SATELLITES = {
     "noaa20": "VIIRS · NOAA-20 (JPSS-1)",
     "noaa21": "VIIRS · NOAA-21 (JPSS-2)",
-    "snpp": "VIIRS · Suomi NPP",
     "modis": "MODIS · Terra/Aqua",
 }
+
+
+def supported_satellites(selected: list[str], fallback: list[str]) -> list[str]:
+    """Drop satellites no longer on offer from a stored selection.
+
+    Nothing is added while something remains: a selection without NOAA-21 was
+    somebody's decision. Only a selection that would end up empty takes the
+    fallback, because an entry without any satellite watches nothing while
+    looking perfectly healthy.
+    """
+    return [sat for sat in selected if sat in SATELLITES] or list(fallback)
+
 
 # FIRMS serves each region from its own MapServer instance, and each one
 # declares its own extent in its WFS capabilities document. These are those
@@ -177,8 +193,58 @@ class FirmsError(Exception):
     """Base error talking to FIRMS."""
 
 
-class FirmsAuthError(FirmsError):
-    """The MAP_KEY was rejected."""
+class FirmsRefusedError(FirmsError):
+    """Every FIRMS host refused to serve the MAP_KEY.
+
+    This is not "the key is bad". FIRMS refuses a key it does not know and a
+    key whose transaction limit is used up with the same answer, down to the
+    sentence: on 2026-12-14 a key that had been fetching all morning and a
+    key that was never registered both drew HTTP 403 "Exceeding allowed
+    transaction limit." from the WFS. The wording belongs to the endpoint,
+    not to the reason: the CSV API calls that same unregistered key
+    "Invalid MAP_KEY.".
+
+    It was called FirmsAuthError and went straight into a reauth, which stops
+    Home Assistant polling: one busy ten minutes left an entry dead until
+    someone reloaded it. Whoever catches this has to treat it as possibly
+    temporary. ``KeyRefusals`` is how long "possibly" lasts.
+    """
+
+
+# FIRMS allows a MAP_KEY 5000 transactions in ten minutes, as documented and
+# as ``mapserver/mapkey_status`` reports. The window slides: watched on
+# 2026-12-14, each transaction left the count ten minutes after its own
+# request, not at a common reset.
+FIRMS_LIMIT_WINDOW = timedelta(minutes=10)
+# How long a refusal may go on before it stops looking like a used-up limit.
+# A burst clears within one window of its last request, so a refusal that is
+# still there six windows later has another cause, or something is using the
+# key up continuously. Either way it is time to ask a person.
+KEY_REFUSAL_GRACE = 6 * FIRMS_LIMIT_WINDOW
+
+
+class KeyRefusals:
+    """How long each MAP_KEY has been refused without a break.
+
+    A single refusal cannot separate a bad key from a spent limit (see
+    FirmsRefusedError); how long it lasts can. Kept outside the client on
+    purpose: Home Assistant builds a new client on every setup attempt, and a
+    key refused during startup would otherwise start its hour over each time.
+
+    Memory only. After a restart the hour begins again, which errs on the
+    side of trying the key.
+    """
+
+    def __init__(self) -> None:
+        self._since: dict[str, datetime] = {}
+
+    def refused(self, key_id: str, now: datetime) -> bool:
+        """Record a refusal. True once it has outlasted the grace period."""
+        return now - self._since.setdefault(key_id, now) >= KEY_REFUSAL_GRACE
+
+    def accepted(self, key_id: str) -> bool:
+        """Record that FIRMS served the key. True if it had been refusing it."""
+        return self._since.pop(key_id, None) is not None
 
 
 class WeatherError(Exception):
@@ -573,7 +639,6 @@ class OrbitSatellite:
 ORBIT_SATELLITES: dict[str, tuple[OrbitSatellite, ...]] = {
     "noaa20": (OrbitSatellite("noaa20", "NOAA-20", 43013, 3040.0),),
     "noaa21": (OrbitSatellite("noaa21", "NOAA-21", 54234, 3040.0),),
-    "snpp": (OrbitSatellite("snpp", "Suomi NPP", 37849, 3040.0),),
     "modis": (
         OrbitSatellite("terra", "Terra", 25994, 2330.0),
         OrbitSatellite("aqua", "Aqua", 27424, 2330.0),
@@ -1272,22 +1337,25 @@ class FirmsClient:
         count: int = 1000,
     ) -> list[FirmsHotspot]:
         """Fetch hotspots for one satellite layer within a bounding box."""
-        # A rejection means "this host does not know the key", not "the key
-        # is bad" (see FIRMS_HOSTS), so the other host gets to answer before
-        # the rejection counts. Only auth failures hop hosts: timeouts and
-        # server errors raise at once rather than doubling the worst-case
-        # wait for an outage both hosts are likely to share.
-        rejections: list[str] = []
+        # A refusal can mean "this host does not know the key" (see
+        # FIRMS_HOSTS), so the other host gets to answer before it counts.
+        # Only refusals hop hosts: timeouts and server errors raise at once
+        # rather than doubling the worst-case wait for an outage both hosts
+        # are likely to share. self._host changes on success alone, so a
+        # used-up limit does not make the client forget who knows the key.
+        refusals: list[str] = []
         for host in (self._host, *(h for h in FIRMS_HOSTS if h != self._host)):
             try:
                 hotspots = await self._fetch_from(host, satellite, window, bbox, count)
-            except FirmsAuthError as err:
-                rejections.append(str(err))
+            except FirmsRefusedError as err:
+                refusals.append(str(err))
                 continue
             self._host = host
             return hotspots
-        raise FirmsAuthError(
-            "MAP_KEY rejected by every FIRMS host: " + "; ".join(rejections)
+        raise FirmsRefusedError(
+            "Every FIRMS host refused the MAP_KEY. That is either a key FIRMS "
+            "does not know or a transaction limit that is used up, and FIRMS "
+            "answers both the same way: " + "; ".join(refusals)
         )
 
     async def _fetch_from(
@@ -1325,12 +1393,12 @@ class FirmsClient:
         except aiohttp.ClientError as err:
             raise FirmsError(f"FIRMS request failed: {err}") from err
         if resp.status in (401, 403):
-            # NASA's own words stay in the message. Its 403 text does not
-            # even distinguish a bad key from an exhausted transaction limit,
-            # but a bare "rejected" hid that much and sent issue #2's
-            # reporter source-diving to learn what the server actually said.
+            # NASA's own words stay in the message, although they do not
+            # separate a bad key from a used-up limit (see FirmsRefusedError):
+            # a bare "rejected" sent issue #2's reporter source-diving to
+            # learn what the server had actually said.
             detail = _short_body(body) or "no response body"
-            raise FirmsAuthError(
+            raise FirmsRefusedError(
                 f"{host.removeprefix('https://')} answered HTTP {resp.status}: {detail}"
             )
         if resp.status != 200:
@@ -1340,7 +1408,7 @@ class FirmsClient:
         except ValueError as err:
             # Invalid keys come back as an HTML/XML error page, not GeoJSON.
             if "map_key" in body.lower():
-                raise FirmsAuthError(
+                raise FirmsRefusedError(
                     f"{host.removeprefix('https://')} rejected the MAP_KEY: "
                     f"{_short_body(body)}"
                 ) from err

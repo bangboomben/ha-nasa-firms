@@ -15,13 +15,14 @@
       },
       "reauth_confirm": {
         "title": "FIRMS MAP_KEY aktualisieren",
+        "description": "FIRMS weist den gespeicherten MAP_KEY seit über einer Stunde ab. Ein aufgebrauchtes Abfragekontingent ist normalerweise nach zehn Minuten wieder frei, inzwischen liegt es also eher am Key selbst — es sei denn, etwas anderes verbraucht denselben Key laufend. Die Integration versucht es weiter, und diese Abfrage schließt sich von selbst, sobald der gespeicherte Key wieder funktioniert. Einen neuen Key gibt es kostenlos unter {map_key_url}.",
         "data": {
           "map_key": "FIRMS MAP_KEY"
         }
       }
     },
     "error": {
-      "invalid_auth": "FIRMS hat den MAP_KEY abgelehnt.",
+      "invalid_auth": "FIRMS hat diesen MAP_KEY abgewiesen. Die Antwort ist dieselbe, ob FIRMS den Key nicht kennt oder ob sein Abfragekontingent aufgebraucht ist. Deshalb zuerst den Key prüfen — stimmt er, zehn Minuten warten und erneut versuchen.",
       "cannot_connect": "FIRMS-Server nicht erreichbar — Verbindung prüfen und erneut versuchen.",
       "no_region": "Für diesen Ort gibt es keinen FIRMS-Dienst. Die Feeds sind regional und decken nicht die ganze Welt ab; dieser Punkt liegt in einer der Lücken.",
       "no_satellites": "Mindestens einen Satelliten auswählen.",

@@ -202,7 +202,7 @@ It renders roughly like this:
 >
 > **How strong** — 1.19 MW of radiated heat, i.e. how fiercely it was burning as the satellite passed over.
 > **How certain** — nominal. That is the satellite's own confidence that this is a real fire rather than a false alarm; it runs low, nominal, high.
-> **When** — 2026-07-26 01:32 UTC, seen by noaa21 and snpp.
+> **When** — 2026-07-26 01:32 UTC, seen by noaa20 and noaa21.
 >
 > **Wind at the fire** — from the NW at 23.8 km/h, pushing the smoke **past you to one side** (90° off the line to you).
 > Wind shifts, and slope and fuel matter as much: this is the air at the fire right now, not a prediction of where the smoke ends up.
