@@ -351,7 +351,8 @@ step with the version you installed:
   `unavailable` and the next cycle simply asks again. Only when FIRMS has
   refused the key for a full hour does Home Assistant ask you for a new one,
   and the polling goes on while it asks; if the stored key starts working
-  again, the request withdraws itself. The integration on its own stays far
+  again, the request withdraws itself. A longer stretch in which FIRMS cannot
+  be reached at all does not count towards that hour; it starts over. The integration on its own stays far
   below the limit. What uses a key up is something else sharing it — bulk
   downloads from the FIRMS archive in particular — so give those a key of
   their own.

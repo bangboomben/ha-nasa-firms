@@ -224,6 +224,12 @@ FIRMS_LIMIT_WINDOW = timedelta(minutes=10)
 # still there six windows later has another cause, or something is using the
 # key up continuously. Either way it is time to ask a person.
 KEY_REFUSAL_GRACE = 6 * FIRMS_LIMIT_WINDOW
+# How far apart two refusals may be and still belong to the same run. While
+# FIRMS is unreachable nobody learns whether it would still refuse the key, so
+# a longer silence starts the hour over. It has to stay above two polling
+# intervals plus a timeout: one cycle lost to a timeout is common, and starting
+# over each time would keep a key that really is bad from being asked about.
+KEY_REFUSAL_MAX_GAP = 4 * FIRMS_LIMIT_WINDOW
 
 
 class KeyRefusals:
@@ -234,20 +240,31 @@ class KeyRefusals:
     purpose: Home Assistant builds a new client on every setup attempt, and a
     key refused during startup would otherwise start its hour over each time.
 
+    Only refusals and successes are reported here. A cycle that failed for any
+    other reason shows up as a gap between two refusals, and a gap longer than
+    KEY_REFUSAL_MAX_GAP is a break. It must not be reported as a success
+    instead: ``accepted`` is what withdraws the question for a new key, and it
+    has to know that one may still be open.
+
     Memory only. After a restart the hour begins again, which errs on the
     side of trying the key.
     """
 
     def __init__(self) -> None:
-        self._since: dict[str, datetime] = {}
+        # key id -> first and latest refusal of the current run
+        self._runs: dict[str, tuple[datetime, datetime]] = {}
 
     def refused(self, key_id: str, now: datetime) -> bool:
-        """Record a refusal. True once it has outlasted the grace period."""
-        return now - self._since.setdefault(key_id, now) >= KEY_REFUSAL_GRACE
+        """Record a refusal. True once the run has outlasted the grace period."""
+        first, latest = self._runs.get(key_id, (now, now))
+        if now - latest > KEY_REFUSAL_MAX_GAP:
+            first = now
+        self._runs[key_id] = (first, now)
+        return now - first >= KEY_REFUSAL_GRACE
 
     def accepted(self, key_id: str) -> bool:
         """Record that FIRMS served the key. True if it had been refusing it."""
-        return self._since.pop(key_id, None) is not None
+        return self._runs.pop(key_id, None) is not None
 
 
 class WeatherError(Exception):

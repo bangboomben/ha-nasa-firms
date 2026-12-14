@@ -665,30 +665,78 @@ def test_key_refusals() -> None:
     print("FIRMS client: how long a refusal may last")
     start = datetime(2026, 12, 14, 10, 47, tzinfo=UTC)
     grace = api.KEY_REFUSAL_GRACE
+    cycle = const.UPDATE_INTERVAL
+
+    def poll(watch, *minutes, key="a"):
+        """Refuse the key at each of these minutes; the last verdict counts."""
+        return [watch.refused(key, start + timedelta(minutes=m)) for m in minutes][-1]
+
     watch = api.KeyRefusals()
-    check("the first refusal is not a reason to ask for a key", not watch.refused("a", start))
-    check(
-        "nor is one a quarter of an hour later",
-        not watch.refused("a", start + timedelta(minutes=15)),
-    )
+    check("the first refusal is not a reason to ask for a key", not poll(watch, 0))
+    check("nor is one a quarter of an hour later", not poll(watch, 15))
+    poll(watch, 30, 45)
     check(
         "nor just short of the grace period",
         not watch.refused("a", start + grace - timedelta(seconds=1)),
     )
     check("once it has lasted that long, it is", watch.refused("a", start + grace))
-    check("and stays one", watch.refused("a", start + grace + timedelta(minutes=15)))
+    check("and stays one", watch.refused("a", start + grace + cycle))
     check("another key has its own clock", not watch.refused("b", start + grace))
     check("a key that works again reports that it was refused", watch.accepted("a"))
     check("but only once", not watch.accepted("a"))
     check("a key that was never refused has nothing to report", not watch.accepted("c"))
     check(
         "after that the clock starts over",
-        not watch.refused("a", start + grace + timedelta(minutes=30)),
+        not watch.refused("a", start + grace + 2 * cycle),
     )
     check(
         "the grace period outlasts FIRMS's counting window several times",
         grace >= 4 * api.FIRMS_LIMIT_WINDOW,
         f"got {grace} against {api.FIRMS_LIMIT_WINDOW}",
+    )
+
+
+def test_key_refusals_with_gaps() -> None:
+    """Two refusals with an outage in between are not an hour of refusal.
+
+    While FIRMS cannot be reached nobody learns whether it would still refuse
+    the key, so that time proves nothing. A single cycle lost to a timeout is
+    the exception: FIRMS has those, and starting over each time would keep a
+    key that really is bad from ever being asked about.
+    """
+    print("FIRMS client: refusals with a gap between them")
+    start = datetime(2026, 12, 14, 10, 47, tzinfo=UTC)
+
+    def poll(watch, *minutes):
+        return [watch.refused("a", start + timedelta(minutes=m)) for m in minutes]
+
+    watch = api.KeyRefusals()
+    poll(watch, 0)
+    check("one refusal after a long outage does not ask for a key", poll(watch, 75) == [False])
+    check(
+        "the hour counts from the refusal after the outage",
+        poll(watch, 90, 105, 120, 135) == [False, False, False, True],
+    )
+
+    watch = api.KeyRefusals()
+    check(
+        "one cycle lost to a timeout does not start the hour over",
+        poll(watch, 0, 15, 47, 62) == [False, False, False, True],
+    )
+
+    watch = api.KeyRefusals()
+    check("with the question already asked", poll(watch, 0, 15, 30, 45, 60)[-1])
+    poll(watch, 200)
+    check("an outage does not keep it from being withdrawn", watch.accepted("a"))
+
+    # The gap is measured in polling intervals, and nothing else ties the two
+    # together: poll less often than the gap and the hour would never fill up.
+    check(
+        "the gap forgives one lost cycle and not two",
+        2 * const.UPDATE_INTERVAL + timedelta(minutes=2)
+        <= api.KEY_REFUSAL_MAX_GAP
+        < 3 * const.UPDATE_INTERVAL,
+        f"got {api.KEY_REFUSAL_MAX_GAP} against {const.UPDATE_INTERVAL}",
     )
 
 
@@ -1423,6 +1471,7 @@ def main() -> int:
     asyncio.run(test_firms_host_fallback())
     asyncio.run(test_firms_refusal_is_not_a_verdict())
     test_key_refusals()
+    test_key_refusals_with_gaps()
     asyncio.run(test_client_request())
     asyncio.run(test_client_caching())
     asyncio.run(test_client_cache_bounds())

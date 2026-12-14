@@ -238,7 +238,13 @@ ten-minute windows — opens the prompt for a new key, through
 reloaded, which is what left a healthy entry dead on 2026-12-14 after one busy
 ten minutes. The prompt is withdrawn once the stored key works again. The
 clock (`KeyRefusals`) sits in `hass.data` rather than on the coordinator,
-because a setup that fails builds a new coordinator on every retry.
+because a setup that fails builds a new coordinator on every retry. It is told
+about refusals and successes only; a cycle lost to anything else is a gap, and
+a gap over `KEY_REFUSAL_MAX_GAP` (40 minutes: one lost cycle passes, two do
+not) starts the hour over. **Do not clear the clock on other failures
+instead:** `accepted()` withdraws the prompt only while the clock still holds
+an entry, so one timeout would leave an open prompt standing after the key
+recovered.
 
 Measured along the way: the limit is a sliding window (each transaction leaves
 the count ten minutes after its own request, there is no common reset), a WFS
