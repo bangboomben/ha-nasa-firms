@@ -1,7 +1,8 @@
 # Design: let an entry follow a person or device
 
-Requested in issue #9. Status: built as designed below; the live test on the
-maintainer's instance is still to come.
+Requested in issue #9. Status: built as designed below and live-tested on
+the maintainer's instance on 2026-12-14; see "Live test" at the end for what
+that did and did not show.
 
 ## Intent
 
@@ -84,8 +85,8 @@ sets up, the first cycle runs on the configured point. A state listener then
 requests one refresh as soon as the entity first reports coordinates. That is
 the only use of the listener: once a position is held, state changes are
 ignored until the next regular cycle. `after_dependencies: ["person"]` in the
-manifest so restored person entities exist before the first refresh (to be
-confirmed in the live test).
+manifest so restored person entities exist before the first refresh
+(confirmed in the live test).
 
 **Visible state.** One new attribute on the hotspot-count sensor,
 `position_source`: `configured` (fixed entry, or following but no position
@@ -143,7 +144,45 @@ In `tests/smoke_test.py`, failing before the implementation exists:
   region when crossing; a fixed centre never changes.
 
 The coordinator and config-flow glue has no harness in this repo and is
-verified on the maintainer's live instance before release.
+verified on the maintainer's live instance instead.
+
+## Live test
+
+Run on 2026-12-14 on the maintainer's instance (Home Assistant 2026.12.2),
+with one of two entries following a person whose tracker has a GPS position.
+
+What it showed:
+
+- Both entries load, and every entry's hotspot sensor carries
+  `position_source: configured` until an entity is picked.
+- A person without coordinates is rejected in the options step with
+  `no_position`, and nothing is stored.
+- Picking a person with a position reloads the entry with
+  `position_source: entity`. The fires of the fixed point are gone, `origin`
+  stays the configured point, and the other entry is untouched.
+- After a restart the first recorded state is already `entity`, with no
+  `configured` state before it, so `after_dependencies` does what it is there
+  for.
+- Emptying the field removes the key from the stored options and brings the
+  entry back to its fixed point.
+- The diagnostics file has the followed entity redacted and no coordinates;
+  the log has neither a coordinate nor the entity id.
+
+What it did not show:
+
+- **That the request box sits where the person is.** Nothing was burning
+  around the followed position, so the entry reported zero fires without an
+  error there, and a misplaced box would have looked the same. That the box
+  contains the full radius around the position is covered by the smoke test
+  only.
+- **The rendered form.** The options steps were driven through the flow's API,
+  not the browser, so the step description with the note on what NASA
+  receives, the field hint and the error text have not been seen as a user
+  sees them.
+- **The first-fix listener.** The restart already started on the person's
+  position, so the listener never had to act.
+- **Movement.** Re-centring across several cycles and a change of FIRMS
+  region need someone to actually travel; both rest on the smoke test.
 
 ## Left to the builder
 
