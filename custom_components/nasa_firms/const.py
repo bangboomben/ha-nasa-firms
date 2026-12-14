@@ -19,7 +19,7 @@ CONF_AUTO_IGNORE = "auto_ignore"
 DEFAULT_ZONE_RADIUS_M = 1_000
 MAX_ZONE_RADIUS_M = 20_000
 
-DEFAULT_SATELLITES = ["noaa20", "noaa21", "snpp"]
+DEFAULT_SATELLITES = ["noaa20", "noaa21"]
 DEFAULT_RADIUS_M = 100_000
 # The location selector happily lets a user drag the circle across a continent,
 # and past a certain size FETCH_COUNT silently clips the result. 500 km is five

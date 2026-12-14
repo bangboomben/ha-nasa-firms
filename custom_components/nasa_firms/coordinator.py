@@ -5,10 +5,9 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, CONF_RADIUS
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -18,9 +17,10 @@ from .api import (
     CONFIDENCE_RANK,
     WINDOW_24H,
     CelesTrakClient,
-    FirmsAuthError,
     FirmsClient,
     FirmsCluster,
+    FirmsRefusedError,
+    KeyRefusals,
     MetNoClient,
     ObservationSchedule,
     OrbitError,
@@ -36,6 +36,7 @@ from .api import (
     cluster_hotspots,
     haversine_km,
     in_ignored_zone,
+    supported_satellites,
 )
 from .const import (
     CLUSTER_RADIUS_KM,
@@ -143,6 +144,7 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         weather: MetNoClient,
         places: PlaceIndex,
         orbits: CelesTrakClient,
+        refusals: KeyRefusals,
     ) -> None:
         super().__init__(
             hass,
@@ -156,6 +158,9 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         # Shared across entries — see const.DATA_PLACES.
         self.places = places
         self.orbits = orbits
+        # Shared and handed in rather than owned: a setup that fails is
+        # retried with a fresh coordinator, and the clock must not restart.
+        self.refusals = refusals
         self._orbits_failing = False
         self._orbit_http_status: int | None = None
         self._orbit_issue_reported: bool | None = None
@@ -175,7 +180,12 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         self.latitude: float = cfg[CONF_LATITUDE]
         self.longitude: float = cfg[CONF_LONGITUDE]
         self.radius_km: float = cfg.get(CONF_RADIUS, DEFAULT_RADIUS_M) / 1000
-        self.satellites: list[str] = cfg.get(CONF_SATELLITES, DEFAULT_SATELLITES)
+        # Filtered here as well as in the stored entry (see __init__.py): this
+        # list is what gets fetched and what the pass prediction is built on,
+        # so it must hold whatever state the entry is in.
+        self.satellites: list[str] = supported_satellites(
+            cfg.get(CONF_SATELLITES, DEFAULT_SATELLITES), DEFAULT_SATELLITES
+        )
         self.window: str = cfg.get(CONF_WINDOW, WINDOW_24H)
         self.min_confidence: str = cfg.get(CONF_MIN_CONFIDENCE, DEFAULT_MIN_CONFIDENCE)
         self.min_frp: float = cfg.get(CONF_MIN_FRP, DEFAULT_MIN_FRP)
@@ -235,10 +245,12 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         )
         data = FirmsData()
         hotspots = []
+        refused = False
         for sat, result in zip(self.satellites, results):
-            if isinstance(result, FirmsAuthError):
-                raise ConfigEntryAuthFailed from result
             if isinstance(result, BaseException):
+                # A refusal is one more failure here, not a reason to stop:
+                # see _async_key_refused.
+                refused = refused or isinstance(result, FirmsRefusedError)
                 data.satellite_errors[sat] = str(result)
                 _LOGGER.warning("FIRMS fetch failed for %s: %s", sat, result)
                 continue
@@ -253,7 +265,12 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
             data.per_satellite[sat] = len(result)
             hotspots.extend(result)
         if not data.per_satellite and data.satellite_errors:
+            if refused:
+                self._async_key_refused()
             raise UpdateFailed(f"All FIRMS fetches failed: {data.satellite_errors}")
+        # FIRMS served the key at least once this cycle, so the key is fine
+        # whatever the other satellites drew.
+        self._async_key_accepted()
         self._async_sync_truncation_issue(data.truncated)
 
         # Client-side filtering: exact radius (the bbox is a superset),
@@ -383,6 +400,34 @@ class FirmsCoordinator(DataUpdateCoordinator[FirmsData]):
         has nothing left to suppress anyway.
         """
         return self._sources
+
+    @callback
+    def _async_key_refused(self) -> None:
+        """Keep polling through a refusal, and ask for a key if it lasts.
+
+        Never ConfigEntryAuthFailed. That stops the polling for good, and a
+        refusal is the one answer FIRMS gives both for a bad key and for a
+        transaction limit that is used up for ten minutes (see
+        FirmsRefusedError). On 2026-12-14 that left a healthy entry
+        unavailable until someone reloaded it by hand.
+
+        So the cycle simply fails and the next one asks again. Only a refusal
+        that has outlasted the grace period opens the prompt for a new key,
+        and it opens it next to the polling instead of in place of it.
+        Home Assistant ignores the call while a prompt is already open.
+        """
+        if self.refusals.refused(self.config_entry.entry_id, dt_util.utcnow()):
+            self.config_entry.async_start_reauth(self.hass)
+
+    @callback
+    def _async_key_accepted(self) -> None:
+        """Withdraw the question once the stored key works again."""
+        if not self.refusals.accepted(self.config_entry.entry_id):
+            return
+        for flow in list(
+            self.config_entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})
+        ):
+            self.hass.config_entries.flow.async_abort(flow["flow_id"])
 
     @callback
     def _async_sync_orbit_issue(self, status: int | None) -> None:
