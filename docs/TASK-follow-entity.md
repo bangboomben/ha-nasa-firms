@@ -43,7 +43,7 @@ optionally take its search centre from a `person` or `device_tracker` entity.
 2. **Refetch on movement** (the patch attached to the issue: refresh after
    5 km). Rejected: NASA publishes new data every 15 minutes at best, so an
    early fetch returns the same detections for a shifted box. On a motorway
-   it is about 20 FIRMS requests per 15 minutes instead of 3, it multiplies
+   it is about 15 FIRMS requests per 15 minutes instead of 2, it multiplies
    the met.no lookups whose cap is budget arithmetic per cycle, and a GPS fix
    that jumps between two towers triggers it too.
 3. **Fetch on the cycle, recompute locally on movement.** Live distances at

@@ -207,7 +207,7 @@ It renders roughly like this:
 >
 > **How strong** — 1.19 MW of radiated heat, i.e. how fiercely it was burning as the satellite passed over.
 > **How certain** — nominal. That is the satellite's own confidence that this is a real fire rather than a false alarm; it runs low, nominal, high.
-> **When** — 2026-07-26 01:32 UTC, seen by noaa21 and snpp.
+> **When** — 2026-07-26 01:32 UTC, seen by noaa20 and noaa21.
 >
 > **Wind at the fire** — from the NW at 23.8 km/h, pushing the smoke **past you to one side** (90° off the line to you).
 > Wind shifts, and slope and fuel matter as much: this is the air at the fire right now, not a prediction of where the smoke ends up.
@@ -222,10 +222,11 @@ close to meaningless.
 **The last-look line stays in the no-fire case on purpose** — that is the one
 place on the card where it changes the meaning. “No active fires” on its own
 reads as an all-clear; “no active fires, and the last satellite pass was seven
-hours ago” reads as what it is. It disappears only when CelesTrak has never
-answered, and it carries a `now()` reference for the reason spelled out in
-[Is the data still arriving?](templates.md#is-the-data-still-arriving) — without
-one the elapsed time would freeze until some other state changed.
+hours ago” reads as what it is. It disappears only when there are no orbital
+elements to predict from: CelesTrak has not answered since the last restart, or
+not for about three days. It carries a `now()` reference for the reason spelled
+out in [Is the data still arriving?](templates.md#is-the-data-still-arriving) —
+without one the elapsed time would freeze until some other state changed.
 
 **Why the card reads the wind twice.** The speed it prints comes from the wind
 *entity*, so it arrives with a unit attached and in whatever your instance

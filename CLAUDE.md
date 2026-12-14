@@ -189,7 +189,7 @@ Thread feedback drives the roadmap:
   design record in `docs/TASK-follow-entity.md`). Three decisions not to
   re-litigate without new evidence. *It re-centres on the regular cycle only*:
   a refetch on movement returns the same NASA data for a shifted box, costs
-  about 20 FIRMS requests per 15 minutes on a motorway instead of 3, and
+  about 15 FIRMS requests per 15 minutes on a motorway instead of 2, and
   multiplies the met.no lookups whose cap is per-cycle budget arithmetic. If
   the up-to-15-minute lag is ever reported as a real problem, the next step is
   recomputing distances locally from the detections already in memory, not
@@ -235,6 +235,78 @@ decisions not to re-litigate: the met.no rate-limit backoff is
 next fire is exactly what earns the permanent ban; and there is **no "most
 intense" sensor entity** — one entity per ranking would triple the same
 attributes, the pointer is the pattern.
+
+**A FIRMS refusal is not a verdict on the key (verified 2026-12-14, live
+service; not released yet).** The WFS answers `HTTP 403 Exceeding allowed
+transaction limit.` for a key over its limit *and* for a key that was never
+registered — same status, same sentence, on both hosts. **Do not try again to
+read the reason out of the response.** The CSV API does say `Invalid MAP_KEY.`
+(HTTP 400 on `area`, 401 on `data_availability`), but that wording belongs to
+the endpoint, not to the reason. `mapserver/mapkey_status/?MAP_KEY=` answers
+200 with `current_transactions` for a key it knows and costs no transaction;
+it was **not observed for a known key over its limit** (its own 403 text reads
+"invalid or … exceeded", which promises nothing), and it is per host like
+everything else, so the integration does not use it.
+
+What it does instead is go by duration. `FirmsRefusedError` (formerly
+`FirmsAuthError`) fails the cycle like any other error and the next cycle asks
+again. Only `KEY_REFUSAL_GRACE` of unbroken refusal — one hour, six of FIRMS's
+ten-minute windows — opens the prompt for a new key, through
+`entry.async_start_reauth` and therefore *next to* the polling. **Never
+`ConfigEntryAuthFailed`:** it stops the coordinator until the entry is
+reloaded, which is what left a healthy entry dead on 2026-12-14 after one busy
+ten minutes. The prompt is withdrawn once the stored key works again. The
+clock (`KeyRefusals`) sits in `hass.data` rather than on the coordinator,
+because a setup that fails builds a new coordinator on every retry. It is told
+about refusals and successes only; a cycle lost to anything else is a gap, and
+a gap over `KEY_REFUSAL_MAX_GAP` (40 minutes: one lost cycle passes, two do
+not) starts the hour over. **Do not clear the clock on other failures
+instead:** `accepted()` withdraws the prompt only while the clock still holds
+an entry, so one timeout would leave an open prompt standing after the key
+recovered.
+
+Measured along the way: the limit is a sliding window (each transaction leaves
+the count ten minutes after its own request, there is no common reset), a WFS
+request costs one or two transactions, an `area` CSV for the whole world 36
+per day. **Test downloads and archive queries never run on a key a live
+installation polls with** — that is how the limit ran out.
+
+**Suomi NPP is retired (2026-12-14; not released yet).** No fire data since
+2026-11-02, 15:40 UTC; NOAA's notice lists the outage as permanent. The WFS
+layer still answers 200 with zero features in all twelve regions and the public
+`SUOMI_VIIRS_C2_Global_*` CSVs are header-only — an empty layer looks healthy,
+which is why nothing flagged it for six weeks. It is gone from `SATELLITES`,
+from the defaults and from `ORBIT_SATELLITES`. Stored selections are cleaned at
+setup by `_async_retire_satellites`, data and options separately because options
+override data as a whole; a selection that would end up empty takes the
+defaults. **That migration is not tidiness:** the options form prefills the stored value, and Home Assistant refuses to save a
+form holding a value the selector no longer offers (`Schema validation failed
+at 'satellites'`). The next satellite to go will need the same three steps,
+and nothing in the repo notices one going silent — a scheduled check of the
+key-free global CSVs would, and is not built.
+
+**Terra is out of the pass prediction (2026-12-14; not released yet).** NASA
+ended its observations on 2026-12-01. This one cannot be seen on the layer at
+all: `modis` combined Terra and Aqua and goes on delivering for Aqua. It shows
+only in the `satellite` column of `MODIS_C6_1_Global_7d.csv` (`A` Aqua, `T`
+Terra) — on 2026-12-14 all 40,157 rows were `A` — so a check for silent
+satellites has to count per spacecraft, not per layer. Nothing is migrated: the
+key `modis` stays, only its label and its `ORBIT_SATELLITES` row changed. Aqua
+has no announced end date; NASA's 2026 senior review recommends running it into
+fiscal year 2027. The Earthdata pages answer automated requests with 403 and
+open in a browser.
+
+The same look at the data corrected a README claim: three VIIRS satellites
+never shrank the wait "to a few hours". Their looks at one place fall into the
+same two bunches a day, with roughly 9 to 12 hours between them at 43.6° N,
+with or without Suomi NPP.
+
+Both changes were checked against real Home Assistant (2026.10.4 and 2025.6.3)
+with pytest-homeassistant-custom-component, out of tree — see the note on the
+missing harness below. One trap from that work: a coordinator refresh and a
+setup retry run as *background* tasks, so a test has to
+`await hass.async_block_till_done(wait_background_tasks=True)` after moving
+the clock, or it asserts one cycle behind.
 
 ## Conventions
 

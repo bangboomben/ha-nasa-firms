@@ -45,9 +45,9 @@ from .api import (
     SATELLITES,
     WINDOW_24H,
     WINDOW_7D,
-    FirmsAuthError,
     FirmsClient,
     FirmsError,
+    FirmsRefusedError,
     bbox_around,
     region_for,
 )
@@ -244,9 +244,10 @@ class NasaFirmsConfigFlow(ConfigFlow, domain=DOMAIN):
             await client.fetch(
                 data[CONF_SATELLITES][0], data[CONF_WINDOW], bbox, count=1
             )
-        except FirmsAuthError as err:
-            # The flow shows a translated one-liner; which host said what
-            # (NASA's actual response text) is only visible in the log.
+        except FirmsRefusedError as err:
+            # Unknown key or used-up limit: FIRMS does not say which, so the
+            # translated text names both. Which host said what (NASA's actual
+            # response text) is only visible in the log.
             _LOGGER.warning("MAP_KEY validation failed: %s", err)
             return {"base": "invalid_auth"}
         except FirmsError:
@@ -257,7 +258,7 @@ class NasaFirmsConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth(
         self, entry_data: dict[str, Any]
     ) -> ConfigFlowResult:
-        """Handle reauth when FIRMS rejects the stored MAP_KEY."""
+        """Ask for a new MAP_KEY once FIRMS has refused the stored one for long."""
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -281,6 +282,7 @@ class NasaFirmsConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
+            description_placeholders={"map_key_url": MAP_KEY_URL},
         )
 
     @staticmethod

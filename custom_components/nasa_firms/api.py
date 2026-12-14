@@ -29,7 +29,7 @@ import aiohttp
 # a key can fetch data on one and draw HTTP 403 from the other (GitHub
 # issue #2; confirmed 2026-08-14 with two real keys that each work on only
 # one of them). Which host knows a given key is not visible anywhere, so the
-# client asks the second host before treating a rejection as final.
+# client asks the second host before it reports a refusal.
 FIRMS_HOSTS = (
     "https://firms.modaps.eosdis.nasa.gov",
     "https://firms2.modaps.eosdis.nasa.gov",
@@ -45,12 +45,31 @@ KM_PER_DEG_LAT = 111.0
 EARTH_DIAMETER_KM = 12742.0
 
 # FIRMS WFS layer name fragments (fires_<satellite>_<window>) and UI labels.
+#
+# "snpp" (Suomi NPP) was here until NASA ended its data on 2026-11-02. Do not
+# add it back because the layer still exists: checked on 2026-12-14, it answers
+# HTTP 200 in all twelve regions, with zero features everywhere. Entries that
+# still have it stored go through supported_satellites().
+#
+# "modis" names Aqua alone since NASA ended Terra's observations on 2026-12-01.
+# Both shared this layer, so the key stays and no stored selection changes.
 SATELLITES = {
     "noaa20": "VIIRS · NOAA-20 (JPSS-1)",
     "noaa21": "VIIRS · NOAA-21 (JPSS-2)",
-    "snpp": "VIIRS · Suomi NPP",
-    "modis": "MODIS · Terra/Aqua",
+    "modis": "MODIS · Aqua",
 }
+
+
+def supported_satellites(selected: list[str], fallback: list[str]) -> list[str]:
+    """Drop satellites no longer on offer from a stored selection.
+
+    Nothing is added while something remains: a selection without NOAA-21 was
+    somebody's decision. Only a selection that would end up empty takes the
+    fallback, because an entry without any satellite watches nothing while
+    looking perfectly healthy.
+    """
+    return [sat for sat in selected if sat in SATELLITES] or list(fallback)
+
 
 # FIRMS serves each region from its own MapServer instance, and each one
 # declares its own extent in its WFS capabilities document. These are those
@@ -177,8 +196,75 @@ class FirmsError(Exception):
     """Base error talking to FIRMS."""
 
 
-class FirmsAuthError(FirmsError):
-    """The MAP_KEY was rejected."""
+class FirmsRefusedError(FirmsError):
+    """Every FIRMS host refused to serve the MAP_KEY.
+
+    This is not "the key is bad". FIRMS refuses a key it does not know and a
+    key whose transaction limit is used up with the same answer, down to the
+    sentence: on 2026-12-14 a key that had been fetching all morning and a
+    key that was never registered both drew HTTP 403 "Exceeding allowed
+    transaction limit." from the WFS. The wording belongs to the endpoint,
+    not to the reason: the CSV API calls that same unregistered key
+    "Invalid MAP_KEY.".
+
+    It was called FirmsAuthError and went straight into a reauth, which stops
+    Home Assistant polling: one busy ten minutes left an entry dead until
+    someone reloaded it. Whoever catches this has to treat it as possibly
+    temporary. ``KeyRefusals`` is how long "possibly" lasts.
+    """
+
+
+# FIRMS allows a MAP_KEY 5000 transactions in ten minutes, as documented and
+# as ``mapserver/mapkey_status`` reports. The window slides: watched on
+# 2026-12-14, each transaction left the count ten minutes after its own
+# request, not at a common reset.
+FIRMS_LIMIT_WINDOW = timedelta(minutes=10)
+# How long a refusal may go on before it stops looking like a used-up limit.
+# A burst clears within one window of its last request, so a refusal that is
+# still there six windows later has another cause, or something is using the
+# key up continuously. Either way it is time to ask a person.
+KEY_REFUSAL_GRACE = 6 * FIRMS_LIMIT_WINDOW
+# How far apart two refusals may be and still belong to the same run. While
+# FIRMS is unreachable nobody learns whether it would still refuse the key, so
+# a longer silence starts the hour over. It has to stay above two polling
+# intervals plus a timeout: one cycle lost to a timeout is common, and starting
+# over each time would keep a key that really is bad from being asked about.
+KEY_REFUSAL_MAX_GAP = 4 * FIRMS_LIMIT_WINDOW
+
+
+class KeyRefusals:
+    """How long each MAP_KEY has been refused without a break.
+
+    A single refusal cannot separate a bad key from a spent limit (see
+    FirmsRefusedError); how long it lasts can. Kept outside the client on
+    purpose: Home Assistant builds a new client on every setup attempt, and a
+    key refused during startup would otherwise start its hour over each time.
+
+    Only refusals and successes are reported here. A cycle that failed for any
+    other reason shows up as a gap between two refusals, and a gap longer than
+    KEY_REFUSAL_MAX_GAP is a break. It must not be reported as a success
+    instead: ``accepted`` is what withdraws the question for a new key, and it
+    has to know that one may still be open.
+
+    Memory only. After a restart the hour begins again, which errs on the
+    side of trying the key.
+    """
+
+    def __init__(self) -> None:
+        # key id -> first and latest refusal of the current run
+        self._runs: dict[str, tuple[datetime, datetime]] = {}
+
+    def refused(self, key_id: str, now: datetime) -> bool:
+        """Record a refusal. True once the run has outlasted the grace period."""
+        first, latest = self._runs.get(key_id, (now, now))
+        if now - latest > KEY_REFUSAL_MAX_GAP:
+            first = now
+        self._runs[key_id] = (first, now)
+        return now - first >= KEY_REFUSAL_GRACE
+
+    def accepted(self, key_id: str) -> bool:
+        """Record that FIRMS served the key. True if it had been refusing it."""
+        return self._runs.pop(key_id, None) is not None
 
 
 class WeatherError(Exception):
@@ -631,6 +717,25 @@ ORBIT_TIMEOUT = 20
 # it more often than that.  The client is shared across config entries, so this
 # cache both respects that policy and avoids duplicate downloads locally.
 ORBIT_ELEMENT_TTL = timedelta(hours=2)
+# How old elements may get, counted from their epoch, before a failed refresh
+# means "no observation times" rather than "keep using these". Two hours is
+# when to ask again, not when the answer goes bad: a short CelesTrak outage
+# used to blank the sensor while perfectly good elements sat in this cache.
+#
+# Measured 2026-12-14 on 11-13 archived element sets per spacecraft, July to
+# December 2026: predict from the old set, compare with the set published
+# later. NOAA-20 and NOAA-21 stay within 6 s even at 14 days, because they are
+# held on station. The limit is set by a spacecraft that changes its orbit in
+# the meantime, which old elements cannot know: Terra did around 2026-12-09
+# and then slipped 42 s per day -- under two and a half minutes at three days,
+# up to four at five. A pass that only grazes the swath can flip in or out at
+# any age; that stayed at about 1 in 70 up to the limit. Comparing against SGP4
+# alone hides the slip, because it fails the same way. Terra has stopped
+# delivering since and is no longer predicted, but it stays the measured case of
+# a satellite that moves while its old elements are in use. Suomi NPP does far
+# worse while it is being taken out of its orbit, and it stopped delivering fire
+# data on 2026-11-02, so the limit is not tuned to it.
+ORBIT_ELEMENT_MAX_AGE = timedelta(days=3)
 # Two cooldowns, because "do not repeat a failed request" covers two very
 # different answers.  A 403 or a 404 is about us -- blocked client, wrong
 # CATNR -- and asking again soon changes nothing, so it costs a full day.  A
@@ -665,8 +770,8 @@ class OrbitError(Exception):
 class OrbitHTTPError(OrbitError):
     """CelesTrak returned a non-success response.
 
-    The failed request is not retried on the normal update cycle. The client
-    allows one fresh attempt only after the 24-hour cooldown.
+    The failed request is not retried on the normal update cycle. How long the
+    client holds off depends on the status -- see ``_orbit_cooldown``.
     """
 
     def __init__(self, status: int) -> None:
@@ -688,17 +793,14 @@ class OrbitSatellite:
         return self.swath_km / 2.0
 
 
-# FIRMS source -> physical spacecraft.  VIIRS sources map one-to-one; the
-# selectable MODIS source combines Terra and Aqua, so both observation
-# opportunities must participate when MODIS is configured.
+# FIRMS source -> the spacecraft that still deliver to it.  A tuple, because a
+# source can combine several: MODIS was Terra and Aqua until Terra stopped on
+# 2026-12-01.  A spacecraft that has stopped must leave this table even while
+# its layer goes on, or the sensor announces passes that observe nothing.
 ORBIT_SATELLITES: dict[str, tuple[OrbitSatellite, ...]] = {
     "noaa20": (OrbitSatellite("noaa20", "NOAA-20", 43013, 3040.0),),
     "noaa21": (OrbitSatellite("noaa21", "NOAA-21", 54234, 3040.0),),
-    "snpp": (OrbitSatellite("snpp", "Suomi NPP", 37849, 3040.0),),
-    "modis": (
-        OrbitSatellite("terra", "Terra", 25994, 2330.0),
-        OrbitSatellite("aqua", "Aqua", 27424, 2330.0),
-    ),
+    "modis": (OrbitSatellite("aqua", "Aqua", 27424, 2330.0),),
 }
 
 
@@ -832,8 +934,9 @@ def _solve_kepler(mean_anomaly: float, ecc: float) -> float:
 def _kepler_eci(elements: OrbitElements, when: datetime) -> tuple[float, float, float]:
     """Approximate ECI position using two-body Kepler + first-order J2 drift.
 
-    This is not SGP4 and is intentionally used only inside the bounded
-    ``ORBIT_PREDICTION_HORIZON`` around a freshly cached element set.
+    This is not SGP4 and is intentionally used only within
+    ``ORBIT_PREDICTION_HORIZON`` of now, from elements no older than
+    ``ORBIT_ELEMENT_MAX_AGE`` unless CelesTrak itself serves older ones.
     """
     earth_radius = 6378.137
     j2 = 1.08262668e-3
@@ -1040,64 +1143,117 @@ class CelesTrakClient:
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self._session = session
         self._element_cache: dict[int, tuple[datetime, OrbitElements]] = {}
-        # A non-200 is a stop condition under CelesTrak policy. Do not retry
-        # the failed request on the 15-minute update cycle; allow one fresh
-        # attempt only after a full-day cooldown.
-        self._http_blocked_status: int | None = None
-        self._http_blocked_until: datetime | None = None
+        # A failed request is a stop condition under CelesTrak policy: nothing
+        # is asked again until the hold is over. It covers every spacecraft,
+        # because it is one server -- and because the coordinator waits for
+        # this before it hands out fire data, so three timeouts in a row would
+        # hold the fires back for a minute.
+        self._blocked_status: int | None = None
+        self._blocked_reason = ""
+        self._blocked_until: datetime | None = None
+        self._last_failure: str | None = None
+
+    def status(self) -> dict[str, Any]:
+        """What the predictions currently rest on. For diagnostics.
+
+        Falling back to older elements is silent by design, so this is where it
+        shows: a cause on record next to a download more than two hours old.
+        """
+        now = datetime.now(timezone.utc)
+        keys = {
+            sat.norad_id: sat.key for sats in ORBIT_SATELLITES.values() for sat in sats
+        }
+        holding = self._blocked_until is not None and now < self._blocked_until
+        return {
+            "holding_off_until": self._blocked_until if holding else None,
+            "last_failure": self._last_failure,
+            "elements": {
+                keys[norad_id]: {"downloaded": downloaded, "epoch": elements.epoch}
+                for norad_id, (downloaded, elements) in self._element_cache.items()
+            },
+        }
+
+    def _hold(
+        self, now: datetime, cooldown: timedelta, reason: str, status: int | None = None
+    ) -> None:
+        """Ask CelesTrak for nothing until the cooldown is over."""
+        self._blocked_status = status
+        self._blocked_reason = reason
+        self._blocked_until = now + cooldown
 
     async def _elements(
         self, spacecraft: OrbitSatellite
     ) -> OrbitElements:
-        """Return cached or freshly fetched CelesTrak OMM JSON elements."""
+        """Return the elements to predict from, refreshed when that is due.
+
+        When the refresh fails, the ones already in hand stay in use up to
+        ``ORBIT_ELEMENT_MAX_AGE``. Only without any does the failure surface.
+        """
         now = datetime.now(timezone.utc)
-        if (
-            self._http_blocked_status is not None
-            and self._http_blocked_until is not None
-        ):
-            if now < self._http_blocked_until:
-                raise OrbitHTTPError(self._http_blocked_status)
-            self._http_blocked_status = None
-            self._http_blocked_until = None
         cached = self._element_cache.get(spacecraft.norad_id)
         if cached and now - cached[0] < ORBIT_ELEMENT_TTL:
             return cached[1]
+        try:
+            elements = await self._fetch(spacecraft, now)
+        except OrbitError as err:
+            self._last_failure = str(err)
+            # Looked up again: another entry may have refreshed it meanwhile.
+            cached = self._element_cache.get(spacecraft.norad_id)
+            if cached and now - cached[1].epoch < ORBIT_ELEMENT_MAX_AGE:
+                return cached[1]
+            raise
+        self._last_failure = None
+        self._element_cache[spacecraft.norad_id] = (now, elements)
+        return elements
+
+    async def _fetch(
+        self, spacecraft: OrbitSatellite, now: datetime
+    ) -> OrbitElements:
+        """Download one spacecraft's OMM JSON elements, unless holding off."""
+        if self._blocked_until is not None and now < self._blocked_until:
+            if self._blocked_status is not None:
+                raise OrbitHTTPError(self._blocked_status)
+            raise OrbitError(self._blocked_reason)
         url = CELESTRAK_GP_URL.format(norad=spacecraft.norad_id)
         try:
             async with self._session.get(
                 url, timeout=aiohttp.ClientTimeout(total=ORBIT_TIMEOUT)
             ) as response:
                 if response.status != 200:
-                    # Deliberately no retry on this cycle: CelesTrak asks
-                    # clients to stop on an error rather than repeatedly hit
-                    # the service. How long we stop for depends on what the
-                    # status actually says -- see ORBIT_BUSY_STATUSES.
-                    self._http_blocked_status = response.status
-                    self._http_blocked_until = now + _orbit_cooldown(
-                        response.status, response.headers.get("Retry-After")
+                    # How long we stop for depends on what the status actually
+                    # says -- see ORBIT_BUSY_STATUSES.
+                    error = OrbitHTTPError(response.status)
+                    self._hold(
+                        now,
+                        _orbit_cooldown(
+                            response.status, response.headers.get("Retry-After")
+                        ),
+                        str(error),
+                        response.status,
                     )
-                    raise OrbitHTTPError(response.status)
-                self._http_blocked_status = None
-                self._http_blocked_until = None
+                    raise error
+                # The server is up, whatever a request made alongside this one
+                # ran into.
+                self._blocked_until = None
                 try:
                     payload = json.loads(await response.text())
                 except (json.JSONDecodeError, UnicodeDecodeError) as err:
                     raise OrbitError(
                         f"Invalid CelesTrak JSON for {spacecraft.label}: {err}"
                     ) from err
-        except OrbitHTTPError:
-            raise
         except asyncio.TimeoutError as err:
             # str() of a TimeoutError is empty, so folding it into the generic
             # message logged "CelesTrak request failed: " with nothing after
             # the colon -- which is exactly how every real timeout read on the
             # live instance. Same trap FIRMS and met.no already carry a note
             # about; any future client here needs the same separate clause.
-            raise OrbitError(
-                f"CelesTrak request timed out after {ORBIT_TIMEOUT} s"
-            ) from err
+            reason = f"CelesTrak request timed out after {ORBIT_TIMEOUT} s"
+            self._hold(now, ORBIT_BUSY_COOLDOWN, reason)
+            raise OrbitError(reason) from err
         except aiohttp.ClientError as err:
-            raise OrbitError(f"CelesTrak request failed: {err}") from err
+            reason = f"CelesTrak request failed: {err}"
+            self._hold(now, ORBIT_BUSY_COOLDOWN, reason)
+            raise OrbitError(reason) from err
 
         if (
             not isinstance(payload, list)
@@ -1107,9 +1263,7 @@ class CelesTrakClient:
             raise OrbitError(
                 f"No usable orbital elements returned for {spacecraft.label}"
             )
-        elements = _parse_omm_json(payload[0])
-        self._element_cache[spacecraft.norad_id] = (now, elements)
-        return elements
+        return _parse_omm_json(payload[0])
 
     @staticmethod
     def _configured_spacecraft(sources: list[str]) -> list[OrbitSatellite]:
@@ -1125,14 +1279,16 @@ class CelesTrakClient:
     ) -> ObservationSchedule:
         """Return the immediately previous/next configured observation.
 
-        Any orbit-source failure raises ``OrbitError``.  The Home Assistant
-        coordinator deliberately catches it and continues with FIRMS fire data.
+        ``OrbitError`` means at least one spacecraft has no usable elements:
+        the source failed and nothing recent enough was in hand.  The Home
+        Assistant coordinator deliberately catches it and continues with FIRMS
+        fire data.
         """
         spacecraft = self._configured_spacecraft(sources)
         if not spacecraft:
             return ObservationSchedule()
-        # Fetch sequentially on purpose.  A non-200 is a stop condition under
-        # the CelesTrak policy; do not launch additional requests after one.
+        # Fetch sequentially on purpose.  A failed request is a stop condition
+        # under the CelesTrak policy; do not launch additional ones after it.
         orbital_elements: list[tuple[OrbitSatellite, OrbitElements]] = []
         for sat in spacecraft:
             elements = await self._elements(sat)
@@ -1407,22 +1563,25 @@ class FirmsClient:
         count: int = 1000,
     ) -> list[FirmsHotspot]:
         """Fetch hotspots for one satellite layer within a bounding box."""
-        # A rejection means "this host does not know the key", not "the key
-        # is bad" (see FIRMS_HOSTS), so the other host gets to answer before
-        # the rejection counts. Only auth failures hop hosts: timeouts and
-        # server errors raise at once rather than doubling the worst-case
-        # wait for an outage both hosts are likely to share.
-        rejections: list[str] = []
+        # A refusal can mean "this host does not know the key" (see
+        # FIRMS_HOSTS), so the other host gets to answer before it counts.
+        # Only refusals hop hosts: timeouts and server errors raise at once
+        # rather than doubling the worst-case wait for an outage both hosts
+        # are likely to share. self._host changes on success alone, so a
+        # used-up limit does not make the client forget who knows the key.
+        refusals: list[str] = []
         for host in (self._host, *(h for h in FIRMS_HOSTS if h != self._host)):
             try:
                 hotspots = await self._fetch_from(host, satellite, window, bbox, count)
-            except FirmsAuthError as err:
-                rejections.append(str(err))
+            except FirmsRefusedError as err:
+                refusals.append(str(err))
                 continue
             self._host = host
             return hotspots
-        raise FirmsAuthError(
-            "MAP_KEY rejected by every FIRMS host: " + "; ".join(rejections)
+        raise FirmsRefusedError(
+            "Every FIRMS host refused the MAP_KEY. That is either a key FIRMS "
+            "does not know or a transaction limit that is used up, and FIRMS "
+            "answers both the same way: " + "; ".join(refusals)
         )
 
     async def _fetch_from(
@@ -1460,12 +1619,12 @@ class FirmsClient:
         except aiohttp.ClientError as err:
             raise FirmsError(f"FIRMS request failed: {err}") from err
         if resp.status in (401, 403):
-            # NASA's own words stay in the message. Its 403 text does not
-            # even distinguish a bad key from an exhausted transaction limit,
-            # but a bare "rejected" hid that much and sent issue #2's
-            # reporter source-diving to learn what the server actually said.
+            # NASA's own words stay in the message, although they do not
+            # separate a bad key from a used-up limit (see FirmsRefusedError):
+            # a bare "rejected" sent issue #2's reporter source-diving to
+            # learn what the server had actually said.
             detail = _short_body(body) or "no response body"
-            raise FirmsAuthError(
+            raise FirmsRefusedError(
                 f"{host.removeprefix('https://')} answered HTTP {resp.status}: {detail}"
             )
         if resp.status != 200:
@@ -1475,7 +1634,7 @@ class FirmsClient:
         except ValueError as err:
             # Invalid keys come back as an HTML/XML error page, not GeoJSON.
             if "map_key" in body.lower():
-                raise FirmsAuthError(
+                raise FirmsRefusedError(
                     f"{host.removeprefix('https://')} rejected the MAP_KEY: "
                     f"{_short_body(body)}"
                 ) from err
