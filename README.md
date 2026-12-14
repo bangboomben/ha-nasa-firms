@@ -243,9 +243,9 @@ is unreachable, fire data updates exactly as before.
 **A short CelesTrak outage does not show.** The last elements stay in use until
 they are three days old. Measured against real element sets, that costs a few
 seconds for NOAA-20 and NOAA-21, which are held in a fixed orbit, and up to two
-and a half minutes for Terra just after it had changed its own. Only without
-usable elements — after a restart in the middle of an outage, or once it has
-lasted for days — does the sensor go to `unknown`.
+and a half minutes for a satellite that has just changed its own, as Terra did
+in December 2026. Only without usable elements — after a restart in the middle
+of an outage, or once it has lasted for days — does the sensor go to `unknown`.
 
 A failed request is never retried on the update cycle, because their usage
 policy asks clients to stop rather than hammer. How long it waits before a fresh
@@ -361,10 +361,10 @@ step with the version you installed:
   refused the key for a full hour does Home Assistant ask you for a new one,
   and the polling goes on while it asks; if the stored key starts working
   again, the request withdraws itself. A longer stretch in which FIRMS cannot
-  be reached at all does not count towards that hour; it starts over. The integration on its own stays far
-  below the limit. What uses a key up is something else sharing it — bulk
-  downloads from the FIRMS archive in particular — so give those a key of
-  their own.
+  be reached at all does not count towards that hour; it starts over. The
+  integration on its own stays far below the limit. What uses a key up is
+  something else sharing it — bulk downloads from the FIRMS archive in
+  particular — so give those a key of their own.
 - **The "24 h" window is yesterday and today in UTC, not the last 24 hours.**
   FIRMS fills its `24hrs` layer by calendar day, so right after midnight UTC
   it holds roughly a day of detections and just before the next midnight

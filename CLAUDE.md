@@ -257,10 +257,10 @@ installation polls with** — that is how the limit ran out.
 layer still answers 200 with zero features in all twelve regions and the public
 `SUOMI_VIIRS_C2_Global_*` CSVs are header-only — an empty layer looks healthy,
 which is why nothing flagged it for six weeks. It is gone from `SATELLITES`,
-from the defaults and from `ORBIT_SATELLITES`. Stored selections are cleaned at setup by `_async_retire_satellites`, data and
-options separately because options override data as a whole; a selection that
-would end up empty takes the defaults. **That migration is not tidiness:** the
-options form prefills the stored value, and Home Assistant refuses to save a
+from the defaults and from `ORBIT_SATELLITES`. Stored selections are cleaned at
+setup by `_async_retire_satellites`, data and options separately because options
+override data as a whole; a selection that would end up empty takes the
+defaults. **That migration is not tidiness:** the options form prefills the stored value, and Home Assistant refuses to save a
 form holding a value the selector no longer offers (`Schema validation failed
 at 'satellites'`). The next satellite to go will need the same three steps,
 and nothing in the repo notices one going silent — a scheduled check of the

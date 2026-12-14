@@ -609,9 +609,11 @@ ORBIT_ELEMENT_TTL = timedelta(hours=2)
 # and then slipped 42 s per day -- under two and a half minutes at three days,
 # up to four at five. A pass that only grazes the swath can flip in or out at
 # any age; that stayed at about 1 in 70 up to the limit. Comparing against SGP4
-# alone hides the slip, because it fails the same way. Suomi NPP does far worse
-# while it is being taken out of its orbit, but it stopped delivering fire data
-# on 2026-11-02, so the limit is not tuned to it.
+# alone hides the slip, because it fails the same way. Terra has stopped
+# delivering since and is no longer predicted, but it stays the measured case of
+# a satellite that moves while its old elements are in use. Suomi NPP does far
+# worse while it is being taken out of its orbit, and it stopped delivering fire
+# data on 2026-11-02, so the limit is not tuned to it.
 ORBIT_ELEMENT_MAX_AGE = timedelta(days=3)
 # Two cooldowns, because "do not repeat a failed request" covers two very
 # different answers.  A 403 or a 404 is about us -- blocked client, wrong
